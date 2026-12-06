@@ -8,6 +8,8 @@ import unicodedata
 
 from requests import Session as _RawSession
 
+from pyicloud_ipd.exceptions import PyiCloudServiceNotActivatedException
+
 LOGGER = logging.getLogger(__name__)
 
 # Smart album filter values: (query_filter for photos, count_key for HyperionIndexCountLookup)
@@ -314,7 +316,7 @@ class LiveVideoAsset(PhotoAsset):
 class PhotosService:
     """iCloud Photos service via CloudKit API."""
 
-    ZONE_ID = {"zoneName": "PrimarySync"}
+    ZONE_ID = {"zoneName": "PrimarySync1"}
 
     def __init__(self, service_root, session, params):
         self.session = session
@@ -332,6 +334,7 @@ class PhotosService:
             "%s/database/1/com.apple.photos.cloud/production/shared"
             % service_root
         )
+        self.ZONE_ID = dict(self.ZONE_ID)
         self._albums = None
         self._shared_albums = None
         self._shared_albums_error = None
@@ -347,15 +350,114 @@ class PhotosService:
     def _query(self, payload):
         """Execute a CloudKit records query."""
         url = "%s/records/query" % self._service_endpoint
+        return self._post_private_query(url, payload)
+
+    def _post_private_query(self, url, payload, params=None):
+        """Retry a primary-zone request once if Apple has renamed its zone."""
+        try:
+            return self._post_cloudkit_query(url, payload, params)
+        except PyiCloudServiceNotActivatedException as error:
+            if (error.code != "ZONE_NOT_FOUND"
+                    or not self._uses_primary_zone(payload)):
+                raise
+
+            current_name = self.ZONE_ID.get("zoneName")
+            try:
+                zone_id = self._find_alternate_primary_zone()
+            except Exception:
+                LOGGER.warning(
+                    "Could not discover the primary Photos zone after "
+                    "ZONE_NOT_FOUND",
+                    exc_info=True,
+                )
+                raise error
+            if zone_id is None:
+                raise
+
+            retry_payload = self._payload_with_primary_zone(payload, zone_id)
+            LOGGER.warning(
+                "Primary Photos zone %s was not found; retrying with %s",
+                current_name, zone_id.get("zoneName"),
+            )
+            data = self._post_cloudkit_query(url, retry_payload, params)
+            self.ZONE_ID = dict(zone_id)
+            return data
+
+    def _post_cloudkit_query(self, url, payload, params=None):
         response = self.session.post(
             url,
-            params=self.params,
+            params=self.params if params is None else params,
             data=json.dumps(payload),
             headers={"Content-Type": "text/plain"},
         )
         data = response.json()
         self._check_cloudkit_adp(data)
         return data
+
+    def _uses_primary_zone(self, payload):
+        zone_ids = [payload.get("zoneID")]
+        zone_ids.extend(
+            item.get("zoneID") for item in payload.get("batch", [])
+            if isinstance(item, dict)
+        )
+        return any(
+            isinstance(zone_id, dict)
+            and zone_id.get("zoneName") == self.ZONE_ID.get("zoneName")
+            for zone_id in zone_ids
+        )
+
+    def _payload_with_primary_zone(self, payload, zone_id):
+        retry_payload = dict(payload)
+        primary_name = self.ZONE_ID.get("zoneName")
+        requested_zone = payload.get("zoneID")
+        if (isinstance(requested_zone, dict)
+                and requested_zone.get("zoneName") == primary_name):
+            retry_payload["zoneID"] = dict(payload["zoneID"], **zone_id)
+        if "batch" in payload:
+            retry_payload["batch"] = [
+                dict(item, zoneID=dict(item["zoneID"], **zone_id))
+                if isinstance(item, dict)
+                and isinstance(item.get("zoneID"), dict)
+                and item["zoneID"].get("zoneName") == primary_name
+                else item
+                for item in payload["batch"]
+            ]
+        return retry_payload
+
+    def _find_alternate_primary_zone(self):
+        """Find another active PrimarySync zone after the current zone fails."""
+        data = self._private_zones()
+        zones = data.get("zones", []) if isinstance(data, dict) else []
+        candidates = []
+        current_name = self.ZONE_ID.get("zoneName")
+        for zone in zones:
+            if not isinstance(zone, dict) or zone.get("deleted"):
+                continue
+            if "serverErrorCode" in zone or zone.get("reason"):
+                continue
+            zone_id = zone.get("zoneID")
+            if not isinstance(zone_id, dict):
+                continue
+            zone_name = zone_id.get("zoneName", "")
+            if (zone_name.startswith("PrimarySync")
+                    and zone_name != current_name):
+                candidates.append(zone_id)
+
+        if not candidates:
+            return None
+        selected = next(
+            (zone for zone in candidates
+             if zone.get("zoneName") == "PrimarySync"),
+            candidates[0],
+        )
+        if len(candidates) > 1:
+            LOGGER.warning(
+                "Multiple alternate primary Photos zones found: %s; "
+                "using %s",
+                [zone.get("zoneName") for zone in candidates],
+                selected.get("zoneName"),
+            )
+        return selected
 
     def _lookup_records(self, record_names, zone_id=None):
         """Fetch records by recordName via CloudKit records/lookup."""
@@ -372,15 +474,7 @@ class PhotosService:
         # session's sync token state is stale (e.g. after re-auth).
         params = {k: v for k, v in self.params.items()
                   if k != "getCurrentSyncToken"}
-        response = self.session.post(
-            url,
-            params=params,
-            data=json.dumps(payload),
-            headers={"Content-Type": "text/plain"},
-        )
-        data = response.json()
-        self._check_cloudkit_adp(data)
-        return data
+        return self._post_private_query(url, payload, params)
 
     def refresh_photo_url(self, photo, zone_id=None):
         """Re-fetch a photo's master record to get fresh download URLs.
@@ -496,15 +590,7 @@ class PhotosService:
     def _batch_query(self, payload):
         """Execute a CloudKit batch query."""
         url = "%s/internal/records/query/batch" % self._service_endpoint
-        response = self.session.post(
-            url,
-            params=self.params,
-            data=json.dumps(payload),
-            headers={"Content-Type": "text/plain"},
-        )
-        data = response.json()
-        self._check_cloudkit_adp(data)
-        return data
+        return self._post_private_query(url, payload)
 
     @staticmethod
     def _check_cloudkit_adp(data):
@@ -514,8 +600,10 @@ class PhotosService:
             return
         for record in data.get("records", []):
             reason = record.get("serverErrorCode", "")
-            if reason in ("ACCESS_DENIED", "PRIVATE_DB_DISABLED",
-                          "ZONE_NOT_FOUND"):
+            if reason == "ZONE_NOT_FOUND":
+                raise PyiCloudServiceNotActivatedException(
+                    "Primary Photos zone was not found", reason)
+            if reason in ("ACCESS_DENIED", "PRIVATE_DB_DISABLED"):
                 raise PyiCloudADPProtectionException(reason)
 
     def check_indexing(self):
@@ -1163,7 +1251,8 @@ class PhotosService:
                 zone_name = zone_id.get("zoneName", "")
                 owner = zone_id.get("ownerRecordName", "")
                 LOGGER.debug("Shared zone: name=%s owner=%s", zone_name, owner[:20] if owner else "?")
-                if not zone_name or zone_name == "PrimarySync" or zone_name.startswith("SharedSync-"):
+                if (not zone_name or zone_name.startswith("PrimarySync")
+                        or zone_name.startswith("SharedSync-")):
                     continue
 
                 # Fetch album metadata from the shared zone
