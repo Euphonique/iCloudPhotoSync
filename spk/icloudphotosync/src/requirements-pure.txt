@@ -1,5 +1,18 @@
-requests==2.31.0
-certifi==2024.2.2
-charset-normalizer==3.3.2
-idna==3.6
-urllib3==2.2.1
+# Pure-Python packages committed under lib/vendor/ — that copy is what ships.
+# Newest versions that still run on DSM 7.2's Python 3.8.
+#
+# To update: bump the pins, then in a scratch dir run
+#   pip download --no-deps --only-binary=:all: --python-version 3.8 \
+#       --implementation py --platform any --require-hashes -r requirements-pure.txt
+# and unpack each wheel's package directory into lib/vendor/ (replacing the
+# old one). Keep the Apple root CAs appended to certifi/cacert.pem (#73).
+requests==2.32.4 \
+    --hash=sha256:27babd3cda2a6d50b30443204ee89830707d396671944c998b5975b031ac2b2c
+urllib3==2.2.3 \
+    --hash=sha256:ca899ca043dcb1bafa3e262d73aa25c465bfb49e0bd9dd5d59f1d0acba2f8fac
+idna==3.10 \
+    --hash=sha256:946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3
+certifi==2026.11.20 \
+    --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+charset-normalizer==3.3.2 \
+    --hash=sha256:3e4d1f6587322d2788836a99c69062fbb091331ec940e02d12d179c1d53e25fc

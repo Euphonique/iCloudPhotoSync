@@ -334,13 +334,16 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.MainWindow", {
     },
 
     // Helper: call our Python CGI backend via the 3rdparty path
-    apiRequest: function (method, params, callback, usePost, timeoutMs) {
+    // Always POST: parameters (Apple ID password, 2FA code) must not end up
+    // in proxy access logs or browser history, and api.cgi refuses GET for
+    // anything that changes state (#90).
+    apiRequest: function (method, params, callback, timeoutMs) {
         var url = "/webman/3rdparty/iCloudPhotoSync/api.cgi";
         var allParams = Ext.apply({ method: method }, params || {});
         Ext.Ajax.request({
             url: url,
             params: allParams,
-            method: usePost ? "POST" : "GET",
+            method: "POST",
             // ExtJS defaults to 30s. Apple sign-in and album listing for
             // large libraries routinely take longer, and the request then
             // failed with a bare "connection failed" (#68, #81).
@@ -394,7 +397,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.AccountList", {
                 '<tpl for=".">',
                 '<div class="ics-account-item x-view-item">',
                 '<div class="ics-acct-icon"></div>',
-                '<div class="ics-acct-name">{apple_id}</div>',
+                '<div class="ics-acct-name">{apple_id:htmlEncode}</div>',
                 '<tpl if="status == \'authenticated\'"><div class="ics-acct-badge ics-acct-badge-ok"></div></tpl>',
                 '<tpl if="status == \'re_auth_needed\'"><div class="ics-acct-badge ics-acct-badge-err"></div></tpl>',
                 '<tpl if="status == \'pending_2fa\'"><div class="ics-acct-badge ics-acct-badge-warn"></div></tpl>',
@@ -1204,7 +1207,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.OverviewTab", {
                 // below holds the detailed state, so the subtitle duplicating
                 // it is just noise.
                 self._setSyncingState(SYNO.SDS.iCloudPhotoSync._T("overview:status_syncing"), "");
-                self.appWin.statusBar.body.update(statusMsg);
+                self.appWin.statusBar.body.update(Ext.util.Format.htmlEncode(statusMsg));
 
                 var progWrap = Ext.get("ics-sync-progress");
                 if (progWrap) {
@@ -1936,11 +1939,11 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.AlbumGrid", {
                 self._refreshGrid();
                 SYNO.SDS.iCloudPhotoSync._showMsg(
                     SYNO.SDS.iCloudPhotoSync._T("album:error_title"),
-                    errMsg || SYNO.SDS.iCloudPhotoSync._T("album:error_save_failed"),
+                    Ext.util.Format.htmlEncode(errMsg || SYNO.SDS.iCloudPhotoSync._T("album:error_save_failed")),
                     "info"
                 );
             }
-        }, true);
+        });
     },
 
     _applySyncConfig: function () {
@@ -2050,7 +2053,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.AlbumGrid", {
             }
         // Listing walks every folder level on Apple's side; libraries with
         // hundreds of nested albums need more than a minute (#81).
-        }, false, 600000);
+        }, 600000);
     },
 
     _loadAlbumCounts: function (albums, index) {
@@ -3026,7 +3029,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
 
             self.targetDirField.setValue(data.target_dir || "");
             var f = self._field.bind(self);
-            if (f("sync_interval")) f("sync_interval").setValue(data.sync_interval_hours || 6);
+            if (f("sync_interval")) f("sync_interval").setValue(data.sync_interval_hours != null ? data.sync_interval_hours : 6);
 
             if (data.photostream) {
                 if (f("ps_enabled")) f("ps_enabled").setValue(data.photostream.enabled !== false);
@@ -3054,10 +3057,12 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
     saveConfig: function () {
         if (!this.currentAccountId) return;
         var f = this._field.bind(this);
+        // 0 means manual only, so no "|| 6" fallback here
+        var interval = parseInt(f("sync_interval") ? f("sync_interval").getValue() : 6, 10);
 
         var configData = {
             target_dir: this.targetDirField.getValue(),
-            sync_interval_hours: parseInt(f("sync_interval") ? f("sync_interval").getValue() : 6, 10) || 6,
+            sync_interval_hours: isNaN(interval) ? 6 : interval,
             photostream: {
                 enabled: f("ps_enabled") ? f("ps_enabled").getValue() : true,
                 folder_structure: f("ps_folder") ? f("ps_folder").getValue() : "year_month"
@@ -3116,9 +3121,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                                     }, function (ok, d, em) {
                                         if (!ok) {
                                             SYNO.SDS.iCloudPhotoSync._showMsg(
-                                                SYNO.SDS.iCloudPhotoSync._T("overview:status_error"), em || SYNO.SDS.iCloudPhotoSync._T("settings:error_move_not_started"), "error");
+                                                SYNO.SDS.iCloudPhotoSync._T("overview:status_error"), Ext.util.Format.htmlEncode(em || SYNO.SDS.iCloudPhotoSync._T("settings:error_move_not_started")), "error");
                                         }
-                                    }, true);
+                                    });
                                 } else if (choice === "clear") {
                                     sendConfig("clear");
                                 }
@@ -3128,11 +3133,11 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                     }
                     SYNO.SDS.iCloudPhotoSync._showMsg(
                         SYNO.SDS.iCloudPhotoSync._T("overview:status_error"),
-                        errMsg || SYNO.SDS.iCloudPhotoSync._T("settings:error_save_failed"),
+                        Ext.util.Format.htmlEncode(errMsg || SYNO.SDS.iCloudPhotoSync._T("settings:error_save_failed")),
                         "error"
                     );
                 }
-            }, true);
+            });
         };
         sendConfig("");
     },
@@ -3163,9 +3168,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                     } else {
                         SYNO.SDS.iCloudPhotoSync._showMsg(
                             SYNO.SDS.iCloudPhotoSync._T("overview:status_error"),
-                            errMsg || SYNO.SDS.iCloudPhotoSync._T("settings:msg_reset_failed"), "error");
+                            Ext.util.Format.htmlEncode(errMsg || SYNO.SDS.iCloudPhotoSync._T("settings:msg_reset_failed")), "error");
                     }
-                }, true);
+                });
             }
         });
     },
@@ -3195,9 +3200,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                     } else {
                         SYNO.SDS.iCloudPhotoSync._showMsg(
                             SYNO.SDS.iCloudPhotoSync._T("overview:status_error"),
-                            errMsg || SYNO.SDS.iCloudPhotoSync._T("settings:msg_reset_failed"), "error");
+                            Ext.util.Format.htmlEncode(errMsg || SYNO.SDS.iCloudPhotoSync._T("settings:msg_reset_failed")), "error");
                     }
-                }, true);
+                });
             }
         });
     }
@@ -3376,7 +3381,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
             }
             self._apply(data);
             SYNO.SDS.iCloudPhotoSync._showMsg(T("notify:tab"), T("notify:msg_saved"), "info");
-        }, true);
+        });
     },
 
     sendTest: function (channel, btn) {
@@ -3394,7 +3399,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
                 SYNO.SDS.iCloudPhotoSync._showMsg(T("overview:status_error"),
                     T("notify:msg_test_failed", [Ext.util.Format.htmlEncode(errMsg || "")]), "error");
             }
-        }, true, 60000);
+        }, 60000);
     }
 });
 

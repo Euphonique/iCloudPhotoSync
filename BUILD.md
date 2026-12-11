@@ -89,10 +89,10 @@ Copy updated source files into `spk/icloudphotosync/src/`:
 
 - `src/bin/` — Python entry points (scheduler.py, sync_runner.py, move_runner.py)
 - `src/lib/` — Python library modules and handlers
-- `src/lib/vendor/` — Vendored dependencies (pyicloud_ipd, srp, six)
+- `src/lib/vendor/` — Vendored dependencies (pyicloud_ipd, srp, six, plus the packages pinned in `requirements-pure.txt`)
 - `src/app/` — DSM web UI (HTML, JS, CGI, icons, translations)
 - `src/conf/` — DSM privilege and resource config
-- `src/requirements-pure.txt` — Python wheel dependencies
+- `src/requirements-pure.txt` — Pins and hashes of the vendored pure-Python packages, with update steps
 
 ### 3. Build and test
 

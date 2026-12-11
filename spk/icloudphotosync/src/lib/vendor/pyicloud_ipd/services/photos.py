@@ -8,6 +8,8 @@ import unicodedata
 
 from requests import Session as _RawSession
 
+from pyicloud_ipd.exceptions import PyiCloudAPIResponseException
+
 LOGGER = logging.getLogger(__name__)
 
 # Smart album filter values: (query_filter for photos, count_key for HyperionIndexCountLookup)
@@ -314,7 +316,36 @@ class LiveVideoAsset(PhotoAsset):
 class PhotosService:
     """iCloud Photos service via CloudKit API."""
 
-    ZONE_ID = {"zoneName": "PrimarySync"}
+    DEFAULT_ZONE_NAME = "PrimarySync"
+
+    @property
+    def ZONE_ID(self):
+        """Zone of the main library, discovered on first use.
+
+        Apple does not name it "PrimarySync" on every account; migrated
+        libraries use "PrimarySync1" etc. and the fixed name then fails
+        with ZONE_NOT_FOUND (#93).
+        """
+        if self._primary_zone is None:
+            self.refresh_primary_zone()
+        return self._primary_zone
+
+    def refresh_primary_zone(self):
+        """Query the zone list now (one request), even if already known."""
+        data = self._private_zones()
+        names = [
+            (z.get("zoneID") or {}).get("zoneName", "")
+            for z in (data.get("zones", []) if isinstance(data, dict) else [])
+            if isinstance(z, dict) and not z.get("deleted")
+        ]
+        primary = [n for n in names if n.startswith(self.DEFAULT_ZONE_NAME)]
+        if self.DEFAULT_ZONE_NAME in primary or not primary:
+            name = self.DEFAULT_ZONE_NAME
+        else:
+            name = sorted(primary)[0]
+            LOGGER.info("Main library uses zone %s (zones: %s)", name, names)
+        self._primary_zone = {"zoneName": name}
+        return self._primary_zone
 
     def __init__(self, service_root, session, params):
         self.session = session
@@ -332,6 +363,7 @@ class PhotosService:
             "%s/database/1/com.apple.photos.cloud/production/shared"
             % service_root
         )
+        self._primary_zone = None
         self._albums = None
         self._shared_albums = None
         self._shared_albums_error = None
@@ -960,6 +992,13 @@ class PhotosService:
                 self._legacy_shared_library_album_keys[raw_name] = key
                 if is_folder:
                     folders.append((rn, key))
+        except PyiCloudAPIResponseException as e:
+            if e.code != "BAD_REQUEST":
+                LOGGER.exception("Failed to fetch shared library user albums")
+            else:
+                # Apple has no album index in this Shared Library zone
+                LOGGER.info("Shared Library has no albums to list (%s)", e)
+            self._legacy_shared_library_album_keys = None
         except Exception:
             LOGGER.exception("Failed to fetch shared library user albums")
             self._legacy_shared_library_album_keys = None
@@ -1163,7 +1202,8 @@ class PhotosService:
                 zone_name = zone_id.get("zoneName", "")
                 owner = zone_id.get("ownerRecordName", "")
                 LOGGER.debug("Shared zone: name=%s owner=%s", zone_name, owner[:20] if owner else "?")
-                if not zone_name or zone_name == "PrimarySync" or zone_name.startswith("SharedSync-"):
+                if (not zone_name or zone_name.startswith("PrimarySync")
+                        or zone_name.startswith("SharedSync-")):
                     continue
 
                 # Fetch album metadata from the shared zone

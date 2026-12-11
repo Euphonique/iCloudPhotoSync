@@ -354,6 +354,16 @@ class PyiCloudService:
 
         # Step 2: Receive server's public key B, salt, iterations
         body = response.json()
+        if not isinstance(body, dict) or "salt" not in body:
+            # Apple answered without an SRP challenge (seen as a bare
+            # KeyError 'salt'). Log what it sent so the cause is visible.
+            LOGGER.warning("Apple signin/init returned no SRP challenge "
+                           "(HTTP %s): %.500s", response.status_code,
+                           response.text)
+            raise PyiCloudFailedLoginException(
+                "Apple did not accept the sign-in request right now. "
+                "Please wait a few minutes and try again. (%.300s)"
+                % response.text.replace("\n", " "))
         salt = base64.b64decode(body["salt"])
         b = base64.b64decode(body["b"])
         c = body["c"]

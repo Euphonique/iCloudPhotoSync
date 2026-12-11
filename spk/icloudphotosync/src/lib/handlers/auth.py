@@ -109,6 +109,15 @@ def _login(params):
             "error": {"code": 429, "message": "Too many login attempts, please wait a minute"}
         }
 
+    # Apple IDs are e-mail addresses or phone numbers (which users may type
+    # with spaces). Markup and control characters never belong in one (#90).
+    if len(apple_id) > 254 or any(
+            ord(c) < 32 or ord(c) == 127 or c in '<>"&' for c in apple_id):
+        return {
+            "success": False,
+            "error": {"code": 201, "message": "Invalid Apple ID"}
+        }
+
     # Find existing account by apple_id; only create after credentials validate
     account = None
     for acc in config_manager.get_accounts():
@@ -116,26 +125,29 @@ def _login(params):
             account = acc
             break
 
-    created_new = False
-    if not account:
-        account = config_manager.add_account(apple_id)
-        created_new = True
+    # A new account signs in under a fresh id and is only written to
+    # config.json once Apple accepted the password (#90).
+    account_id = account["id"] if account else config_manager.new_account_id()
+    os.makedirs(config_manager.get_account_dir(account_id), exist_ok=True)
 
     # Clear any cached client so we get a fresh one with the password
-    icloud_client.remove_client(account["id"])
+    icloud_client.remove_client(account_id)
 
     # Attempt login
-    client = icloud_client.get_client(account["id"], apple_id, password)
+    client = icloud_client.get_client(account_id, apple_id, password)
     result = client.login()
 
     if not result["success"]:
-        if created_new:
-            icloud_client.remove_client(account["id"])
-            config_manager.remove_account(account["id"])
+        if not account:
+            icloud_client.remove_client(account_id)
+            config_manager.remove_account(account_id)
         return {
             "success": False,
             "error": {"code": 202, "message": result.get("error", "Login failed")}
         }
+
+    if not account:
+        account = config_manager.add_account(apple_id, account_id)
 
     if result.get("requires_2fa"):
         config_manager.update_account(account["id"], {"status": "pending_2fa"})

@@ -132,7 +132,14 @@ class PyiCloudSession(Session):
         if not response.ok and (
             content_type not in json_mimetypes or response.status_code in [421, 450, 500]
         ):
-            self._log_error_response(request_logger, response)
+            if (response.status_code == 421
+                    and url.split("?")[0].endswith(("/validate", "/accountLogin"))):
+                # Expired stored session: authenticate() expects this and
+                # falls back to a password sign-in — not worth a warning
+                request_logger.info("Stored session not accepted (HTTP 421): %s",
+                                    url.split("?")[0])
+            else:
+                self._log_error_response(request_logger, response)
             self._raise_error(str(response.status_code), response.reason)
 
         if content_type not in json_mimetypes:

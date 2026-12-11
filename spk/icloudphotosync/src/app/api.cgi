@@ -44,6 +44,22 @@ HANDLERS = {
     "notify": notify_handler.handle,
 }
 
+# The frontend sends everything as POST. GET stays open only for reads, so
+# credentials never land in URLs and no link can change state (#90).
+GET_ACTIONS = {
+    ("status", "get"),
+    ("account", "list"), ("account", "get"),
+    ("album", "list"), ("album", "count"), ("album", "photos"),
+    ("album", "cached"),
+    ("auth", "status"),
+    ("config", "get"), ("config", "validate_path"),
+    ("log", "list"), ("log", "get_level"), ("log", "get_retention"),
+    ("move", "status"),
+    ("notify", "get"),
+    ("sync", "status"),
+    ("update", "check"),
+}
+
 
 def respond(success, data=None, error=None, total=None):
     result = {"success": success}
@@ -674,6 +690,11 @@ def main():
 
     if not handler:
         respond(False, error={"code": 100, "message": "Unknown method: %s" % method})
+        return
+
+    if (os.environ.get("REQUEST_METHOD", "GET").upper() != "POST"
+            and (method, params.getfirst("action", "")) not in GET_ACTIONS):
+        respond(False, error={"code": 405, "message": "This action requires POST"})
         return
 
     try:

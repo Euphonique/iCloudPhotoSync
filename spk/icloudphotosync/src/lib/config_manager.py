@@ -168,10 +168,14 @@ def get_account(account_id):
     return None
 
 
-def add_account(apple_id):
+def new_account_id():
+    return str(uuid.uuid4())[:8]
+
+
+def add_account(apple_id, account_id=None):
+    account_id = account_id or new_account_id()
     with _locked(CONFIG_FILE + ".lock"):
         config = load_config()
-        account_id = str(uuid.uuid4())[:8]
         account = {
             "id": account_id,
             "apple_id": apple_id,

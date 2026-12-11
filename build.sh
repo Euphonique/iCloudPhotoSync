@@ -3,7 +3,7 @@
 set -euo pipefail
 
 PKG_NAME="iCloudPhotoSync"
-PKG_VER="1.8.0"
+PKG_VER="1.9.0"
 PKG_REV="1"
 DISPLAY_NAME="iCloud Photo Sync"
 DESCRIPTION="Automatically mirrors your iCloud photo library to a Synology NAS."
@@ -33,28 +33,10 @@ chmod +x "$STAGE"/bin/heif/*/heif-convert 2>/dev/null || true
 mkdir -p "$STAGE/lib/handlers"
 cp "$SRC_DIR"/lib/*.py "$STAGE/lib/"
 cp "$SRC_DIR"/lib/handlers/*.py "$STAGE/lib/handlers/"
+# Dependencies are committed in vendor/ (see requirements-pure.txt) — the
+# spksrc build ships the same copy, so nothing is installed here.
 cp -R "$SRC_DIR/lib/vendor" "$STAGE/lib/"
-
-# Install pure-Python dependencies into vendor/ so the standalone .spk
-# works without any system-level pip packages (requests, urllib3, etc.).
-echo "==> Installing Python dependencies into vendor/..."
-if command -v pip3 >/dev/null 2>&1; then
-    PIP_CMD=pip3
-elif command -v pip >/dev/null 2>&1; then
-    PIP_CMD=pip
-else
-    echo "WARNING: pip not found — skipping dependency install."
-    echo "         The .spk will only work if the NAS has 'requests' installed system-wide."
-    PIP_CMD=""
-fi
-if [ -n "$PIP_CMD" ]; then
-    $PIP_CMD install --target "$STAGE/lib/vendor" \
-        --no-compile --no-deps \
-        -r "$SRC_DIR/requirements-pure.txt" \
-        2>&1 | sed 's/^/    /'
-    rm -rf "$STAGE"/lib/vendor/*.dist-info
-    rm -rf "$STAGE"/lib/vendor/bin
-fi
+find "$STAGE/lib/vendor" -name __pycache__ -prune -exec rm -rf {} +
 
 # app/ (DSM web UI — mapped to /webman/3rdparty/PKG_NAME/)
 mkdir -p "$STAGE/app"

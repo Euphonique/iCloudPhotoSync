@@ -455,6 +455,26 @@ def _download_file(url, dest_path, session=None):
     return False
 
 
+def _apply_photo_date(path, created_ms, current_mtime=None):
+    """Set a file's mtime to the photo's iCloud date.
+
+    Photos without EXIF date (screenshots, WhatsApp images) otherwise show
+    the download day in Synology Photos and Immich (#91). Skipped when
+    `current_mtime` already matches, so existing files cost no write.
+    """
+    if not created_ms:
+        return
+    ts = created_ms / 1000.0
+    if current_mtime is not None and abs(current_mtime - ts) < 1:
+        return
+    try:
+        os.utime(path, (ts, ts))
+    except OSError as e:
+        # Existing files are retried on every sync — don't warn each time
+        log = LOGGER.debug if current_mtime is not None else LOGGER.warning
+        log("Could not set file date for %s: %s", path, e)
+
+
 def _writable(path):
     """Return True if the current user can create files under `path`.
 
@@ -970,7 +990,9 @@ def _run_sync_locked(account_id):
         # Probe CloudKit once up front. Later calls (album counts, zone
         # detection) swallow errors, so a rejected web session would
         # otherwise end as a "complete" sync with nothing synced (#87).
-        photos_svc._private_zones()
+        # The service outlives a sync in the scheduler, so this must not be
+        # a cached value.
+        photos_svc.refresh_primary_zone()
     except Exception as e:
         from pyicloud_ipd.exceptions import (
             PyiCloudADPProtectionException,
@@ -1302,8 +1324,15 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
             vpath = os.path.splitext(image_path)[0] + os.path.splitext(vid.filename)[1]
             known = synced_checksums.get(vid.manifest_id)
             ours = bool(known) and known[1] == vpath
-            if ours and os.path.exists(vpath) and known[0] == vid.checksum:
-                return  # already synced
+            if ours and known[0] == vid.checksum:
+                try:
+                    mtime = os.stat(vpath).st_mtime
+                except OSError:
+                    pass
+                else:
+                    # Same date fix as for the still image (#91)
+                    _apply_photo_date(vpath, vid.created, mtime)
+                    return  # already synced
             with synced_lock:
                 # Never clobber a file we don't own (a reservation made by
                 # the still's conflict resolution counts as ours).
@@ -1345,11 +1374,18 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                 existing_checksum, existing_path = synced_checksums[photo.id]
                 if existing_checksum and photo.checksum and existing_checksum == photo.checksum:
                     _t_ex = time.time()
-                    _exists = os.path.exists(existing_path)
+                    try:
+                        _mtime = os.stat(existing_path).st_mtime
+                        _exists = True
+                    except OSError:
+                        _exists = False
                     perf["exists_time"] += time.time() - _t_ex
                     perf["exists_calls"] += 1
                     if _exists:
                         LOGGER.debug("Skipped (dedup): %s in %s", photo.filename, album_name)
+                        # Files synced before #91 still carry the download
+                        # day as their date
+                        _apply_photo_date(existing_path, photo.created, _mtime)
                         # Don't increment skipped_photos — these are already
                         # counted in the manifest pre-seed at sync start.
                         progress.save_throttled()
@@ -1522,10 +1558,12 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                 return (photo, fname, fpath, False, False, False, False)
             if not ok:
                 return (photo, fname, fpath, False, False, False, False)
+            _apply_photo_date(fpath, photo.created)
             if formats in ("jpg_only", "both") and heic_converter.is_heic(fname):
                 if heic_converter.can_convert():
                     jpg_path = heic_converter.convert_to_jpg(fpath, quality=jpg_quality)
                     if jpg_path:
+                        _apply_photo_date(jpg_path, photo.created)
                         if formats == "jpg_only":
                             try:
                                 os.remove(fpath)
