@@ -1,0 +1,121 @@
+"""
+Immich API client (server v3).
+
+Only what iCloud Photo Sync needs. The API key travels in the x-api-key
+header and is never logged; error messages carry the HTTP status, not the
+response body.
+"""
+import logging
+import urllib.parse
+
+import requests
+
+LOGGER = logging.getLogger(__name__)
+
+SUPPORTED_MAJOR = 3
+SECRET_LABEL = "immich_api_key"
+_TIMEOUT = 20
+
+
+class ImmichError(Exception):
+    """kind: connection | auth | permission | not_found | server | invalid"""
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+
+def normalize_url(url):
+    """Base URL without trailing slash or /api. Raises ImmichError."""
+    url = (url or "").strip().rstrip("/")
+    if url.endswith("/api"):
+        url = url[:-4]
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ImmichError("invalid", "Immich URL must start with http:// or https://")
+    return url
+
+
+class ImmichClient:
+    def __init__(self, url, api_key, timeout=_TIMEOUT):
+        self.base = normalize_url(url) + "/api"
+        if not api_key:
+            raise ImmichError("auth", "No Immich API key configured")
+        self.session = requests.Session()
+        self.session.headers.update({"x-api-key": api_key, "Accept": "application/json"})
+        self.timeout = timeout
+
+    def _request(self, method, path, **kwargs):
+        try:
+            r = self.session.request(method, self.base + path,
+                                     timeout=self.timeout, **kwargs)
+        except requests.exceptions.SSLError as e:
+            raise ImmichError("connection", "TLS error: %s" % e)
+        except requests.exceptions.RequestException as e:
+            raise ImmichError("connection", "Immich not reachable (%s)" % type(e).__name__)
+        if r.status_code == 401:
+            raise ImmichError("auth", "Immich rejected the API key (HTTP 401)")
+        if r.status_code == 403:
+            raise ImmichError("permission", "API key lacks a permission or admin rights (HTTP 403)")
+        if r.status_code == 404:
+            raise ImmichError("not_found", "Not found on the Immich server (HTTP 404): %s" % path)
+        if r.status_code >= 400:
+            raise ImmichError("server", "Immich answered HTTP %d for %s" % (r.status_code, path))
+        if r.status_code == 204 or not r.content:
+            return None
+        try:
+            return r.json()
+        except ValueError:
+            raise ImmichError("server", "Unexpected answer from %s — is this an Immich server?" % path)
+
+    def server_version(self):
+        v = self._request("GET", "/server/version")
+        return "%s.%s.%s" % (v.get("major"), v.get("minor"), v.get("patch")), v.get("major")
+
+    def me(self):
+        return self._request("GET", "/users/me")
+
+    def api_key_permissions(self):
+        return (self._request("GET", "/api-keys/me") or {}).get("permissions") or []
+
+    def libraries(self):
+        return self._request("GET", "/libraries") or []
+
+    def scan_library(self, library_id):
+        self._request("POST", "/libraries/%s/scan" % urllib.parse.quote(library_id, safe=""))
+
+
+def check(url, api_key):
+    """Connection test. Returns info for the UI, raises ImmichError."""
+    client = ImmichClient(url, api_key)
+    version, major = client.server_version()
+    user = client.me() or {}
+    perms = client.api_key_permissions()
+    info = {
+        "version": version,
+        "user": user.get("name") or user.get("email") or "",
+        "email": user.get("email") or "",
+        "is_admin": bool(user.get("isAdmin")),
+        "warnings": [],
+        "libraries": [],
+    }
+    if major != SUPPORTED_MAJOR:
+        info["warnings"].append(
+            "Immich %s is not tested with this app (expected %d.x)." % (version, SUPPORTED_MAJOR))
+    needed = ("library.read", "library.update")
+    if "all" not in perms:
+        missing = [p for p in needed if p not in perms]
+        if missing:
+            info["warnings"].append("API key lacks permission: %s" % ", ".join(missing))
+    if not info["is_admin"]:
+        info["warnings"].append("Library scans need an API key of an Immich admin.")
+    else:
+        try:
+            info["libraries"] = [
+                {"id": lib.get("id"), "name": lib.get("name") or "",
+                 "paths": lib.get("importPaths") or []}
+                for lib in client.libraries()
+            ]
+        except ImmichError as e:
+            info["warnings"].append(str(e))
+    return info

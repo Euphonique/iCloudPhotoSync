@@ -549,11 +549,16 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.DetailPanel", {
             appWin: config.appWin
         });
 
-        this.settingsTab = new SYNO.SDS.iCloudPhotoSync.SyncSettings({
+        this.folderTab = new SYNO.SDS.iCloudPhotoSync.SyncSettings({
+            appWin: config.appWin,
+            part: "folder"
+        });
+
+        this.settingsTab = new SYNO.SDS.iCloudPhotoSync.GeneralSettings({
             appWin: config.appWin
         });
 
-        this.notifyTab = new SYNO.SDS.iCloudPhotoSync.NotificationSettings({
+        this.immichTab = new SYNO.SDS.iCloudPhotoSync.ImmichSettings({
             appWin: config.appWin
         });
 
@@ -575,8 +580,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.DetailPanel", {
             items: [
                 this.overviewTab,
                 this.albumTab,
+                this.folderTab,
+                this.immichTab,
                 this.settingsTab,
-                this.notifyTab,
                 this.logTab,
                 this.aboutTab
             ],
@@ -600,6 +606,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.DetailPanel", {
         this.currentAccount = null;
         if (this.overviewTab.clearAccount) this.overviewTab.clearAccount();
         if (this.albumTab) this.albumTab.currentAccountId = null;
+        if (this.immichTab) this.immichTab.accountId = null;
+        if (this.folderTab) this.folderTab.currentAccountId = null;
+        if (this.settingsTab) this.settingsTab.clearAccount();
     },
 
     loadAccount: function (accountData) {
@@ -609,7 +618,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.DetailPanel", {
         }
         this.currentAccount = accountData;
         this.overviewTab.loadAccount(accountData);
-        this.settingsTab.loadConfig(accountData.id);
+        this.folderTab.loadConfig(accountData.id);
+        this.settingsTab.loadAccount(accountData.id);
+        this.immichTab.loadAccount(accountData.id);
         if (accountData.status === "authenticated") {
             // Load albums if album tab is currently active
             if (this.getActiveTab() === this.albumTab) {
@@ -812,6 +823,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.OverviewTab", {
                     var dp0 = self.appWin.detailPanel;
                     if (dp0.settingsTab && dp0.settingsTab.setSyncRunning) {
                         dp0.settingsTab.setSyncRunning(syncing0);
+                    }
+                    if (dp0.folderTab && dp0.folderTab.setSyncRunning) {
+                        dp0.folderTab.setSyncRunning(syncing0);
                     }
                     if (dp0.albumTab && dp0.albumTab.setSyncRunning) {
                         dp0.albumTab.setSyncRunning(syncing0);
@@ -1154,6 +1168,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.OverviewTab", {
                 var dp = self.appWin.detailPanel;
                 if (dp.settingsTab && dp.settingsTab.setSyncRunning) {
                     dp.settingsTab.setSyncRunning(syncing);
+                }
+                if (dp.folderTab && dp.folderTab.setSyncRunning) {
+                    dp.folderTab.setSyncRunning(syncing);
                 }
                 if (dp.albumTab && dp.albumTab.setSyncRunning) {
                     dp.albumTab.setSyncRunning(syncing);
@@ -2733,12 +2750,17 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.AlbumGrid", {
 });
 
 // --- Sync Settings ---
+// One class, two tabs: part "folder" holds what only matters for the folder
+// target, part "general" what applies to the account whatever the target.
+// Each part saves only its own fields; the backend merges them.
 Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
     extend: "Ext.Panel",
 
     constructor: function (config) {
         var self = this;
         this.currentAccountId = null;
+        this.part = config.part || "folder";
+        var isFolder = this.part === "folder";
 
         var folderOptions = [
             ["year_month_day", SYNO.SDS.iCloudPhotoSync._T("settings:folder_year_month_day")],
@@ -2790,41 +2812,17 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
 
         this.settingsForm = new SYNO.ux.FormPanel({
             border: false,
-            autoScroll: true,
-            bodyStyle: "padding: 20px; background: #fff;",
+            autoScroll: isFolder,
+            autoHeight: !isFolder,
+            bodyStyle: isFolder ? "padding: 20px; background: #fff;" : "padding: 20px 20px 0 20px; background: #fff;",
             labelWidth: 140,
             defaults: { anchor: "100%" },
-            items: [
+            items: isFolder ? [
                 this.syncBlockedBanner,
-                { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_general"), items: [
-                    this.targetDirComposite,
-                    { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_sync_interval"), name: "sync_interval",
-                      store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: [
-                          [0, SYNO.SDS.iCloudPhotoSync._T("settings:interval_manual")],
-                          [1, SYNO.SDS.iCloudPhotoSync._T("settings:interval_hourly")],
-                          [3, SYNO.SDS.iCloudPhotoSync._T("settings:interval_3h")],
-                          [6, SYNO.SDS.iCloudPhotoSync._T("settings:interval_6h")],
-                          [12, SYNO.SDS.iCloudPhotoSync._T("settings:interval_12h")],
-                          [24, SYNO.SDS.iCloudPhotoSync._T("settings:interval_daily")]
-                      ]}),
-                      displayField: "label", valueField: "val",
-                      mode: "local", triggerAction: "all", editable: false,
-                      value: 6, anchor: "100%" },
-                    { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_parallel_downloads"), name: "parallel_downloads",
-                      store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: [
-                          [1, SYNO.SDS.iCloudPhotoSync._T("settings:parallel_1")],
-                          [2, "2"],
-                          [4, SYNO.SDS.iCloudPhotoSync._T("settings:parallel_4")],
-                          [6, "6"],
-                          [8, SYNO.SDS.iCloudPhotoSync._T("settings:parallel_8")]
-                      ]}),
-                      displayField: "label", valueField: "val",
-                      mode: "local", triggerAction: "all", editable: false,
-                      value: 4, anchor: "100%" }
+                { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_target"), items: [
+                    this.targetDirComposite
                 ]},
                 { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_photostream"), items: [
-                    { xtype: "syno_checkbox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_photostream_sync"), name: "ps_enabled",
-                      boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_all_photos"), checked: true },
                     { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_folder_structure"), name: "ps_folder",
                       store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: folderOptions }),
                       displayField: "label", valueField: "val",
@@ -2832,17 +2830,13 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                       value: "year_month", anchor: "100%" }
                 ]},
                 { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_albums"), items: [
-                    { xtype: "syno_checkbox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_album_sync"), name: "album_enabled",
-                      boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_selected_albums"), checked: true },
                     { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_folder_structure"), name: "album_folder",
                       store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: folderOptions }),
                       displayField: "label", valueField: "val",
                       mode: "local", triggerAction: "all", editable: false,
                       value: "flat", anchor: "100%" },
                     { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "album_dedup",
-                      boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_dedup"), checked: true },
-                    { xtype: "displayfield", hideLabel: true,
-                      value: '<div style="font-size: 11px; color: #888; margin: 2px 0 0 145px;">' + SYNO.SDS.iCloudPhotoSync._T("settings:help_album_selection") + '</div>' }
+                      boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_dedup"), checked: true }
                 ]},
                 { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_files"), items: [
                     { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_filenames"), name: "filenames",
@@ -2880,33 +2874,51 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                     { xtype: "syno_numberfield", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_jpg_quality"), name: "jpg_quality",
                       minValue: 10, maxValue: 100, value: 85, width: 80, hidden: true },
                     { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "format_folders",
-                      boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_format_folders") },
+                      boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_format_folders") }
+                ]}
+            ] : [
+                this.syncBlockedBanner,
+                { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_general"), items: [
+                    { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_sync_interval"), name: "sync_interval",
+                      store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: [
+                          [0, SYNO.SDS.iCloudPhotoSync._T("settings:interval_manual")],
+                          [1, SYNO.SDS.iCloudPhotoSync._T("settings:interval_hourly")],
+                          [3, SYNO.SDS.iCloudPhotoSync._T("settings:interval_3h")],
+                          [6, SYNO.SDS.iCloudPhotoSync._T("settings:interval_6h")],
+                          [12, SYNO.SDS.iCloudPhotoSync._T("settings:interval_12h")],
+                          [24, SYNO.SDS.iCloudPhotoSync._T("settings:interval_daily")]
+                      ]}),
+                      displayField: "label", valueField: "val",
+                      mode: "local", triggerAction: "all", editable: false,
+                      value: 6, anchor: "100%" },
+                    { xtype: "syno_combobox", fieldLabel: SYNO.SDS.iCloudPhotoSync._T("settings:label_parallel_downloads"), name: "parallel_downloads",
+                      store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: [
+                          [1, SYNO.SDS.iCloudPhotoSync._T("settings:parallel_1")],
+                          [2, "2"],
+                          [4, SYNO.SDS.iCloudPhotoSync._T("settings:parallel_4")],
+                          [6, "6"],
+                          [8, SYNO.SDS.iCloudPhotoSync._T("settings:parallel_8")]
+                      ]}),
+                      displayField: "label", valueField: "val",
+                      mode: "local", triggerAction: "all", editable: false,
+                      value: 4, anchor: "100%" },
                     { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "live_photos",
                       boxLabel: SYNO.SDS.iCloudPhotoSync._T("settings:checkbox_live_photos") }
-                ]},
-                { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_maintenance"), items: [
-                    { xtype: "container", layout: "hbox", style: "margin: 4px 0;", items: [
-                        new SYNO.ux.Button({
-                            text: SYNO.SDS.iCloudPhotoSync._T("settings:btn_reset_defaults"),
-                            handler: function () { self.resetDefaults(); }
-                        }),
-                        { xtype: "box", width: 10 },
-                        new SYNO.ux.Button({
-                            text: SYNO.SDS.iCloudPhotoSync._T("settings:btn_reset_database"),
-                            handler: function () { self.resetDatabase(); }
-                        })
-                    ]}
                 ]}
             ],
-            fbar: { items: [this.saveBtn] }
+            fbar: isFolder ? { items: [this.saveBtn] } : undefined
         });
 
-        var cfg = Ext.apply({
-            title: SYNO.SDS.iCloudPhotoSync._T("tab:settings"),
+        var cfg = Ext.apply(isFolder ? {
+            title: SYNO.SDS.iCloudPhotoSync._T("tab:folder"),
             layout: "fit",
             border: false,
             items: [this.settingsForm]
+        } : {
+            border: false,
+            items: [this.settingsForm]
         }, config);
+        delete cfg.part;
 
         delete cfg.appWin;
         this.appWin = config.appWin;
@@ -3027,16 +3039,14 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
             if (seq !== self._loadSeq) return;
             if (!success || !data) return;
 
-            self.targetDirField.setValue(data.target_dir || "");
+            if (self.targetDirField) self.targetDirField.setValue(data.target_dir || "");
             var f = self._field.bind(self);
             if (f("sync_interval")) f("sync_interval").setValue(data.sync_interval_hours != null ? data.sync_interval_hours : 6);
 
             if (data.photostream) {
-                if (f("ps_enabled")) f("ps_enabled").setValue(data.photostream.enabled !== false);
                 if (f("ps_folder")) f("ps_folder").setValue(data.photostream.folder_structure || "year_month");
             }
             if (data.albums) {
-                if (f("album_enabled")) f("album_enabled").setValue(data.albums.enabled !== false);
                 if (f("album_folder")) f("album_folder").setValue(data.albums.folder_structure || "flat");
                 if (f("album_dedup")) f("album_dedup").setValue(data.albums.deduplicate_hardlinks !== false);
             }
@@ -3054,32 +3064,37 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
         });
     },
 
-    saveConfig: function () {
-        if (!this.currentAccountId) return;
+    // Only the fields of this part — the other tab's unsaved edits must not
+    // be overwritten, and the backend merges nested sections key by key.
+    _collect: function () {
         var f = this._field.bind(this);
+        if (this.part === "folder") {
+            return {
+                target_dir: this.targetDirField.getValue(),
+                photostream: { folder_structure: f("ps_folder").getValue() },
+                albums: {
+                    folder_structure: f("album_folder").getValue(),
+                    deduplicate_hardlinks: f("album_dedup").getValue()
+                },
+                filenames: f("filenames").getValue(),
+                conflict: f("conflict").getValue(),
+                formats: f("formats").getValue(),
+                jpg_quality: parseInt(f("jpg_quality").getValue(), 10) || 85,
+                format_folders: f("format_folders").getValue()
+            };
+        }
         // 0 means manual only, so no "|| 6" fallback here
-        var interval = parseInt(f("sync_interval") ? f("sync_interval").getValue() : 6, 10);
-
-        var configData = {
-            target_dir: this.targetDirField.getValue(),
+        var interval = parseInt(f("sync_interval").getValue(), 10);
+        return {
             sync_interval_hours: isNaN(interval) ? 6 : interval,
-            photostream: {
-                enabled: f("ps_enabled") ? f("ps_enabled").getValue() : true,
-                folder_structure: f("ps_folder") ? f("ps_folder").getValue() : "year_month"
-            },
-            albums: {
-                enabled: f("album_enabled") ? f("album_enabled").getValue() : true,
-                folder_structure: f("album_folder") ? f("album_folder").getValue() : "flat",
-                deduplicate_hardlinks: f("album_dedup") ? f("album_dedup").getValue() : true
-            },
-            filenames: f("filenames") ? f("filenames").getValue() : "original",
-            conflict: f("conflict") ? f("conflict").getValue() : "skip",
-            formats: f("formats") ? f("formats").getValue() : "original",
-            jpg_quality: f("jpg_quality") ? parseInt(f("jpg_quality").getValue(), 10) : 85,
-            format_folders: f("format_folders") ? f("format_folders").getValue() : false,
-            live_photos: f("live_photos") ? f("live_photos").getValue() : false,
-            parallel_downloads: parseInt(f("parallel_downloads") ? f("parallel_downloads").getValue() : 4, 10) || 4
+            parallel_downloads: parseInt(f("parallel_downloads").getValue(), 10) || 4,
+            live_photos: f("live_photos").getValue()
         };
+    },
+
+    saveConfig: function (onSaved) {
+        if (!this.currentAccountId) return;
+        var configData = this._collect();
 
         var dsmUser = this._getDsmUser();
 
@@ -3095,6 +3110,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
             if (targetAction) params.target_action = targetAction;
 
             self.appWin.apiRequest("config", params, function (success, data, errMsg, errObj) {
+                if (success && onSaved) onSaved();
                 if (!success) {
                     // Backend signals that target_dir changed and there's
                     // existing synced data. Ask the user what to do and retry.
@@ -3161,7 +3177,12 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                     account_id: accountId
                 }, function (success, data, errMsg) {
                     if (success) {
-                        self.loadConfig(accountId);
+                        // Both setting tabs show parts of this config
+                        Ext.ComponentMgr.all.each(function (c) {
+                            if (c instanceof SYNO.SDS.iCloudPhotoSync.SyncSettings && c.currentAccountId === accountId) {
+                                c.loadConfig(accountId);
+                            }
+                        });
                         SYNO.SDS.iCloudPhotoSync._showMsg(
                             SYNO.SDS.iCloudPhotoSync._T("settings:confirm_reset_defaults_title"),
                             SYNO.SDS.iCloudPhotoSync._T("settings:msg_reset_defaults_ok"), "info");
@@ -3225,13 +3246,18 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
             handler: function () { self.saveSettings(); }
         });
 
+        var embedded = !!config.embedded;
+
         this.form = new SYNO.ux.FormPanel({
             border: false,
-            autoScroll: true,
+            autoScroll: !embedded,
+            autoHeight: embedded,
             bodyStyle: "padding: 20px; background: #fff;",
             labelWidth: 140,
             defaults: { anchor: "100%" },
             items: [
+                { xtype: "displayfield", hideLabel: true, hidden: !embedded,
+                  value: '<div style="font-size: 15px; color: #057feb; margin-bottom: 6px;">' + T("settings:section_notifications") + '</div>' },
                 { xtype: "displayfield", hideLabel: true,
                   value: '<div style="font-size: 13px; color: #555; margin-bottom: 12px;">' + T("notify:intro") + '</div>' },
                 { xtype: "syno_fieldset", title: T("notify:section_email"), defaults: { anchor: "100%" }, items: [
@@ -3295,10 +3321,13 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
                     ]}
                 ]}
             ],
-            fbar: { items: [this.saveBtn] }
+            fbar: embedded ? undefined : { items: [this.saveBtn] }
         });
 
-        var cfg = Ext.apply({
+        var cfg = Ext.apply(embedded ? {
+            border: false,
+            items: [this.form]
+        } : {
             title: T("notify:tab"),
             layout: "fit",
             border: false,
@@ -3309,6 +3338,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
         }, config);
 
         delete cfg.appWin;
+        delete cfg.embedded;
         this.appWin = config.appWin;
         this.callParent([cfg]);
     },
@@ -3365,7 +3395,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
         };
     },
 
-    saveSettings: function () {
+    saveSettings: function (onSaved) {
         var self = this;
         var T = SYNO.SDS.iCloudPhotoSync._T;
         this.saveBtn.setDisabled(true);
@@ -3380,6 +3410,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
                 return;
             }
             self._apply(data);
+            if (onSaved) { onSaved(); return; }
             SYNO.SDS.iCloudPhotoSync._showMsg(T("notify:tab"), T("notify:msg_saved"), "info");
         });
     },
@@ -3400,6 +3431,292 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.NotificationSettings", {
                     T("notify:msg_test_failed", [Ext.util.Format.htmlEncode(errMsg || "")]), "error");
             }
         }, 60000);
+    }
+});
+
+// --- Settings Tab: account-wide sync options + global notifications ---
+Ext.define("SYNO.SDS.iCloudPhotoSync.GeneralSettings", {
+    extend: "Ext.Panel",
+
+    constructor: function (config) {
+        var self = this;
+        var T = SYNO.SDS.iCloudPhotoSync._T;
+
+        this.syncPart = new SYNO.SDS.iCloudPhotoSync.SyncSettings({ appWin: config.appWin, part: "general" });
+        this.notifyPart = new SYNO.SDS.iCloudPhotoSync.NotificationSettings({ appWin: config.appWin, embedded: true });
+
+        // Per account, like the general part — placed last as it is rarely needed
+        this.maintenancePart = new SYNO.ux.FormPanel({
+            border: false,
+            autoHeight: true,
+            bodyStyle: "padding: 0 20px 20px 20px; background: #fff;",
+            labelWidth: 140,
+            items: [
+                { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_maintenance"), items: [
+                    { xtype: "container", layout: "hbox", style: "margin: 4px 0;", items: [
+                        new SYNO.ux.Button({
+                            text: SYNO.SDS.iCloudPhotoSync._T("settings:btn_reset_defaults"),
+                            handler: function () { self.syncPart.resetDefaults(); }
+                        }),
+                        { xtype: "box", width: 10 },
+                        new SYNO.ux.Button({
+                            text: SYNO.SDS.iCloudPhotoSync._T("settings:btn_reset_database"),
+                            handler: function () { self.syncPart.resetDatabase(); }
+                        })
+                    ]}
+                ]}
+            ]
+        });
+
+        this.saveBtn = new SYNO.ux.Button({
+            text: T("common:save"),
+            btnStyle: "blue",
+            handler: function () { self.save(); }
+        });
+
+        var cfg = Ext.apply({
+            title: T("tab:settings"),
+            layout: "fit",
+            border: false,
+            items: [{
+                xtype: "container",
+                autoScroll: true,
+                style: "background: #fff;",
+                items: [this.syncPart, this.notifyPart, this.maintenancePart]
+            }],
+            fbar: { items: [this.saveBtn] },
+            listeners: {
+                activate: function () { self.notifyPart.loadSettings(); }
+            }
+        }, config);
+
+        delete cfg.appWin;
+        this.appWin = config.appWin;
+        this.callParent([cfg]);
+    },
+
+    loadAccount: function (accountId) {
+        this.syncPart.loadConfig(accountId);
+    },
+
+    clearAccount: function () {
+        this.syncPart.currentAccountId = null;
+    },
+
+    setSyncRunning: function (running) {
+        this.syncPart.setSyncRunning(running);
+    },
+
+    // Account options are rejected while a sync runs (their fields are
+    // disabled then); notifications are global and can always be saved.
+    save: function () {
+        var self = this, T = SYNO.SDS.iCloudPhotoSync._T;
+        var done = function () {
+            SYNO.SDS.iCloudPhotoSync._showMsg(T("tab:settings"), T("settings:msg_saved"), "info");
+        };
+        var saveNotify = function () { self.notifyPart.saveSettings(done); };
+        if (this.syncPart.currentAccountId && !this.syncPart._syncRunning) {
+            this.syncPart.saveConfig(saveNotify);
+        } else {
+            saveNotify();
+        }
+    }
+});
+
+// --- Immich Tab (per account) ---
+Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
+    extend: "Ext.Panel",
+
+    constructor: function (config) {
+        var self = this;
+        var T = SYNO.SDS.iCloudPhotoSync._T;
+        var enc = Ext.util.Format.htmlEncode;
+
+        this.saveBtn = new SYNO.ux.Button({
+            text: T("common:save"),
+            btnStyle: "blue",
+            handler: function () { self.saveSettings(); }
+        });
+
+        this.testBtn = new SYNO.ux.Button({
+            text: T("immich:btn_test"),
+            handler: function () { self.testConnection(); }
+        });
+
+        this.libraryStore = new Ext.data.ArrayStore({ fields: ["id", "label"], data: [] });
+
+        this.form = new SYNO.ux.FormPanel({
+            border: false,
+            autoScroll: true,
+            bodyStyle: "padding: 20px; background: #fff;",
+            labelWidth: 140,
+            defaults: { anchor: "100%" },
+            items: [
+                { xtype: "displayfield", hideLabel: true,
+                  value: '<div style="font-size: 13px; color: #555; margin-bottom: 12px;">' + T("immich:intro") + '</div>' },
+                { xtype: "syno_fieldset", title: T("immich:section_connection"), defaults: { anchor: "100%" }, items: [
+                    { xtype: "syno_textfield", fieldLabel: T("immich:label_url"), name: "immich_url",
+                      emptyText: "http://192.168.1.10:2283" },
+                    { xtype: "syno_textfield", fieldLabel: T("immich:label_api_key"), name: "immich_api_key",
+                      inputType: "password" },
+                    { xtype: "displayfield", hideLabel: true,
+                      value: '<div style="font-size: 11px; color: #888; margin: 2px 0 0 145px;">' + T("immich:help_api_key") + '</div>' },
+                    { xtype: "container", style: "margin: 4px 0 0 145px;", items: [this.testBtn] },
+                    { xtype: "displayfield", hideLabel: true, name: "immich_test_result", value: "" }
+                ]},
+                { xtype: "syno_fieldset", title: T("immich:section_after_sync"), defaults: { anchor: "100%" }, items: [
+                    { xtype: "syno_combobox", fieldLabel: T("immich:label_mode"), name: "immich_mode",
+                      store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: [
+                          ["off", T("immich:mode_off")],
+                          ["scan", T("immich:mode_scan")]
+                      ]}),
+                      displayField: "label", valueField: "val",
+                      mode: "local", triggerAction: "all", editable: false, value: "off" },
+                    { xtype: "syno_combobox", fieldLabel: T("immich:label_library"), name: "immich_library",
+                      store: this.libraryStore,
+                      // Library names come from the Immich server — never render them as HTML
+                      tpl: '<tpl for="."><div class="x-combo-list-item">{label:htmlEncode}</div></tpl>',
+                      displayField: "label", valueField: "id",
+                      mode: "local", triggerAction: "all", editable: false,
+                      emptyText: T("immich:placeholder_library") },
+                    { xtype: "displayfield", hideLabel: true,
+                      value: '<div style="font-size: 11px; color: #888; margin: 2px 0 0 145px;">' + T("immich:help_scan") + '</div>' },
+                    { xtype: "displayfield", hideLabel: true, name: "immich_last_scan", value: "" }
+                ]}
+            ],
+            fbar: { items: [this.saveBtn] }
+        });
+
+        var cfg = Ext.apply({
+            title: T("immich:tab"),
+            layout: "fit",
+            border: false,
+            items: [this.form],
+            listeners: {
+                activate: function () { if (self.accountId) self.loadSettings(); }
+            }
+        }, config);
+
+        delete cfg.appWin;
+        this.appWin = config.appWin;
+        this._enc = enc;
+        this.callParent([cfg]);
+    },
+
+    _field: function (name) {
+        return this.form.getForm().findField(name);
+    },
+
+    loadAccount: function (accountId) {
+        this.accountId = accountId;
+        this._setResult("");
+        if (this.isVisible()) this.loadSettings();
+    },
+
+    loadSettings: function () {
+        var self = this;
+        var accountId = this.accountId;
+        this.appWin.apiRequest("immich", { action: "get", account_id: accountId }, function (success, data) {
+            if (!success || !data || accountId !== self.accountId) return;
+            self._apply(data);
+        });
+    },
+
+    _apply: function (data) {
+        var T = SYNO.SDS.iCloudPhotoSync._T;
+        var f = this._field.bind(this);
+        f("immich_url").setValue(data.url || "");
+        var key = f("immich_api_key");
+        key.setValue("");
+        key.emptyText = data.has_api_key ? T("immich:placeholder_key_saved") : "";
+        key.applyEmptyText();
+        f("immich_mode").setValue(data.mode || "off");
+        // Show the saved library until a connection test lists them all
+        this.libraryStore.loadData(data.library_id ? [[data.library_id, data.library_name || data.library_id]] : []);
+        f("immich_library").setValue(data.library_id || "");
+        this._showState(data.state || {});
+    },
+
+    _showState: function (state) {
+        var T = SYNO.SDS.iCloudPhotoSync._T, enc = this._enc;
+        var html = "";
+        if (state.last_scan_at) {
+            var when = new Date(state.last_scan_at * 1000).toLocaleString();
+            html = state.last_scan_ok
+                ? T("immich:last_scan_ok", [enc(when)])
+                : '<span style="color:#c00;">' + T("immich:last_scan_failed", [enc(when), enc(state.last_scan_error || "")]) + '</span>';
+        }
+        this._field("immich_last_scan").setValue(
+            html ? '<div style="font-size: 12px; color: #555; margin: 6px 0 0 145px;">' + html + '</div>' : "");
+    },
+
+    _setResult: function (html) {
+        var f = this._field("immich_test_result");
+        if (f) f.setValue(html ? '<div style="font-size: 12px; margin: 8px 0 0 145px;">' + html + '</div>' : "");
+    },
+
+    _collect: function () {
+        var f = this._field.bind(this);
+        var libId = f("immich_library").getValue() || "";
+        var rec = libId ? this.libraryStore.getAt(this.libraryStore.find("id", libId)) : null;
+        return {
+            url: f("immich_url").getValue(),
+            api_key: f("immich_api_key").getValue(),
+            mode: f("immich_mode").getValue(),
+            library_id: libId,
+            library_name: rec ? rec.get("label") : ""
+        };
+    },
+
+    testConnection: function () {
+        var self = this, T = SYNO.SDS.iCloudPhotoSync._T, enc = this._enc;
+        if (!this.accountId) return;
+        this.testBtn.setDisabled(true);
+        this._setResult('<span style="color:#666;">' + T("immich:testing") + '</span>');
+        this.appWin.apiRequest("immich", {
+            action: "test",
+            account_id: this.accountId,
+            settings: Ext.encode(this._collect())
+        }, function (success, data, errMsg) {
+            self.testBtn.setDisabled(false);
+            if (!success) {
+                self._setResult('<span style="color:#c00;">' + T("immich:test_failed", [enc(errMsg || "")]) + '</span>');
+                return;
+            }
+            var html = '<span style="color:#3a3;">' + T("immich:test_ok", [enc(data.version), enc(data.user)]) + '</span>';
+            (data.warnings || []).forEach(function (w) {
+                html += '<br><span style="color:#c80;">' + enc(w) + '</span>';
+            });
+            self._setResult(html);
+            if (data.libraries && data.libraries.length) {
+                var combo = self._field("immich_library"), current = combo.getValue();
+                self.libraryStore.loadData(data.libraries.map(function (l) {
+                    var label = l.name + (l.paths && l.paths.length ? " (" + l.paths.join(", ") + ")" : "");
+                    return [l.id, label];
+                }));
+                combo.setValue(current);
+            }
+        }, 60000);
+    },
+
+    saveSettings: function () {
+        var self = this, T = SYNO.SDS.iCloudPhotoSync._T;
+        if (!this.accountId) return;
+        this.saveBtn.setDisabled(true);
+        this.appWin.apiRequest("immich", {
+            action: "set",
+            account_id: this.accountId,
+            settings: Ext.encode(this._collect())
+        }, function (success, data, errMsg) {
+            self.saveBtn.setDisabled(false);
+            if (!success) {
+                SYNO.SDS.iCloudPhotoSync._showMsg(T("overview:status_error"),
+                    Ext.util.Format.htmlEncode(errMsg || T("settings:error_save_failed")), "error");
+                return;
+            }
+            self._apply(data);
+            SYNO.SDS.iCloudPhotoSync._showMsg(T("immich:tab"), T("immich:msg_saved"), "info");
+        });
     }
 });
 

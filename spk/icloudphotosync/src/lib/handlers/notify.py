@@ -49,6 +49,7 @@ def _parse(params):
     current = notifier.load_settings()
     email = current["email"]
     webhook = current["webhook"]
+    saved_host = email.get("host")
 
     email["enabled"] = bool(email_in.get("enabled"))
     email["host"] = str(email_in.get("host", "")).strip()
@@ -66,6 +67,10 @@ def _parse(params):
     email["sender"] = str(email_in.get("sender", "")).strip()
     email["recipients"] = str(email_in.get("recipients", "")).strip()
     new_password = email_in.get("password") or None
+    # The stored password only goes to the server it was entered for —
+    # otherwise changing the host would hand it to whatever server is entered
+    if email["host"] != saved_host and not new_password:
+        email["password_enc"] = ""
     if email_in.get("clear_password"):
         email["password_enc"] = ""
 

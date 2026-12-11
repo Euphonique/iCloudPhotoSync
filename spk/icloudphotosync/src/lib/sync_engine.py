@@ -463,16 +463,18 @@ def _apply_photo_date(path, created_ms, current_mtime=None):
     `current_mtime` already matches, so existing files cost no write.
     """
     if not created_ms:
-        return
+        return False
     ts = created_ms / 1000.0
     if current_mtime is not None and abs(current_mtime - ts) < 1:
-        return
+        return False
     try:
         os.utime(path, (ts, ts))
+        return True
     except OSError as e:
         # Existing files are retried on every sync — don't warn each time
         log = LOGGER.debug if current_mtime is not None else LOGGER.warning
         log("Could not set file date for %s: %s", path, e)
+        return False
 
 
 def _writable(path):
@@ -653,6 +655,9 @@ class SyncProgress:
         self.finished_at = 0
         self.error = ""
         self.warnings = []
+        # Existing files whose date was corrected — tells the Immich scan
+        # trigger that a run changed something even without downloads
+        self.files_changed = 0
         self._last_save_ts = 0.0
 
     def to_dict(self):
@@ -1047,7 +1052,8 @@ def _run_sync_locked(account_id):
         # Build a plan with photo counts upfront so total_photos is a
         # stable denominator for the progress bar (no mid-run growth).
         plan = []  # (album_name, folder_key, subfolder, photo_count, latest_date)
-        if sync_config.get("photostream", {}).get("enabled", True):
+        # The "All Photos" tick in the Albums tab (see _migrate_sources)
+        if sync_config["albums"]["selected"].get("All Photos", True):
             try:
                 ps_album = photos_svc.full_library
                 ps_count = ps_album.photo_count if ps_album else 0
@@ -1065,60 +1071,59 @@ def _run_sync_locked(account_id):
                 ps_count = 0
             plan.append(("All Photos", "photostream", "", ps_count, 0))
 
-        if sync_config.get("albums", {}).get("enabled", True):
-            selected = sync_config.get("albums", {}).get("selected", {})
-            # Must run before _album_meta, which deselects unknown names.
-            migrate_album_keys(account_id, photos_svc.legacy_album_keys, selected)
-            enabled_albums = [
-                name for name, en in selected.items()
-                if en and name != "All Photos"
-            ]
+        selected = sync_config["albums"]["selected"]
+        # Must run before _album_meta, which deselects unknown names.
+        migrate_album_keys(account_id, photos_svc.legacy_album_keys, selected)
+        enabled_albums = [
+            name for name, en in selected.items()
+            if en and name != "All Photos"
+        ]
 
-            def _album_meta(name):
-                try:
-                    alb = photos_svc.albums.get(name)
-                    if not alb:
-                        LOGGER.warning(
-                            "Album %r not found in iCloud — it may have been "
-                            "renamed, deleted, or contains special characters "
-                            "that changed during encoding. "
-                            "Auto-removing from sync list.", name)
-                        _remove_album_from_cache(account_id, name)
-                        config_manager.set_album_sync(account_id, name, False)
-                        return (0, 0)
-                    if alb.album_type == "folder":
-                        return (0, 0)
-                    # CloudKit rejects resultsLimit<=2, photos() doubles
-                    # internally (asset+master pairing), so limit=2.
-                    first = alb.photos(limit=2, offset=0, direction="DESCENDING")
-                    latest = first[0].created if first else 0
-                    return (alb.photo_count or 0, latest)
-                except Exception as e:
-                    if _is_permanent_api_error(e):
-                        LOGGER.warning("Album %s: %s (skipping)", name, e)
-                    else:
-                        LOGGER.exception("Failed to get meta for album %s", name)
-                    return (0, 0)
-
-            album_metas = [(name,) + _album_meta(name) for name in enabled_albums]
-            album_metas.sort(key=lambda t: t[2], reverse=True)
-            for name, count, latest in album_metas:
+        def _album_meta(name):
+            try:
                 alb = photos_svc.albums.get(name)
-                if alb is None:
-                    continue  # already reported and deselected by _album_meta
-                # Folders are containers without their own record type —
-                # querying their photos sends "recordType": null which Apple
-                # rejects with BAD_REQUEST (see #63). Their sub-albums are
-                # synced as separate entries, so skipping loses nothing.
-                if alb is not None and alb.album_type == "folder":
-                    continue
-                if alb and alb.parent_folder:
-                    parts = [_sanitize_path_component(p) for p in alb.parent_folder.split("/")]
-                    parts.append(_sanitize_path_component(alb.name))
-                    sub = os.path.join(*parts)
+                if not alb:
+                    LOGGER.warning(
+                        "Album %r not found in iCloud — it may have been "
+                        "renamed, deleted, or contains special characters "
+                        "that changed during encoding. "
+                        "Auto-removing from sync list.", name)
+                    _remove_album_from_cache(account_id, name)
+                    config_manager.set_album_sync(account_id, name, False)
+                    return (0, 0)
+                if alb.album_type == "folder":
+                    return (0, 0)
+                # CloudKit rejects resultsLimit<=2, photos() doubles
+                # internally (asset+master pairing), so limit=2.
+                first = alb.photos(limit=2, offset=0, direction="DESCENDING")
+                latest = first[0].created if first else 0
+                return (alb.photo_count or 0, latest)
+            except Exception as e:
+                if _is_permanent_api_error(e):
+                    LOGGER.warning("Album %s: %s (skipping)", name, e)
                 else:
-                    sub = _sanitize_path_component(alb.name)
-                plan.append((name, "albums", sub, count, latest))
+                    LOGGER.exception("Failed to get meta for album %s", name)
+                return (0, 0)
+
+        album_metas = [(name,) + _album_meta(name) for name in enabled_albums]
+        album_metas.sort(key=lambda t: t[2], reverse=True)
+        for name, count, latest in album_metas:
+            alb = photos_svc.albums.get(name)
+            if alb is None:
+                continue  # already reported and deselected by _album_meta
+            # Folders are containers without their own record type —
+            # querying their photos sends "recordType": null which Apple
+            # rejects with BAD_REQUEST (see #63). Their sub-albums are
+            # synced as separate entries, so skipping loses nothing.
+            if alb is not None and alb.album_type == "folder":
+                continue
+            if alb and alb.parent_folder:
+                parts = [_sanitize_path_component(p) for p in alb.parent_folder.split("/")]
+                parts.append(_sanitize_path_component(alb.name))
+                sub = os.path.join(*parts)
+            else:
+                sub = _sanitize_path_component(alb.name)
+            plan.append((name, "albums", sub, count, latest))
 
         if photos_svc.has_shared_library:
             sl_selected = sync_config.get("shared_library", {}).get("selected", {})
@@ -1210,6 +1215,7 @@ def _run_sync_locked(account_id):
                 progress.warnings = progress.warnings or []
                 progress.warnings.append(
                     "%d HEIC->JPG conversion(s) failed" % len(heic_convert_failures))
+        _trigger_immich_scan(account_id, progress)
         progress.finished_at = int(time.time())
         progress.save()
 
@@ -1225,6 +1231,37 @@ def _run_sync_locked(account_id):
 
     clear_stop(account_id)
     return progress
+
+
+def _trigger_immich_scan(account_id, progress):
+    """Let Immich rescan its external library after a run that wrote files.
+
+    A failed scan is a warning, never a failed sync.
+    """
+    settings = config_manager.get_immich_settings(account_id)
+    if settings["mode"] != "scan":
+        return
+    if not (progress.synced_photos or progress.files_changed):
+        LOGGER.info("Immich: nothing changed, no library scan needed")
+        return
+    import immich_client
+    state = {"last_scan_at": int(time.time())}
+    try:
+        key = config_manager.decrypt_secret(immich_client.SECRET_LABEL, settings["api_key_enc"])
+        immich_client.ImmichClient(settings["url"], key).scan_library(settings["library_id"])
+        state["last_scan_ok"] = True
+        LOGGER.info("Immich: library scan started (%d new, %d updated files)",
+                    progress.synced_photos, progress.files_changed)
+    except Exception as e:
+        state["last_scan_ok"] = False
+        state["last_scan_error"] = str(e)
+        LOGGER.warning("Immich: library scan failed: %s", e)
+        progress.warnings = progress.warnings or []
+        progress.warnings.append("Immich library scan failed: %s" % e)
+    try:
+        config_manager.save_immich_state(account_id, state)
+    except OSError:
+        LOGGER.exception("Could not save Immich state")
 
 
 def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, progress, folder_key, subfolder, client=None):
@@ -1331,7 +1368,8 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                     pass
                 else:
                     # Same date fix as for the still image (#91)
-                    _apply_photo_date(vpath, vid.created, mtime)
+                    if _apply_photo_date(vpath, vid.created, mtime):
+                        progress.files_changed += 1
                     return  # already synced
             with synced_lock:
                 # Never clobber a file we don't own (a reservation made by
@@ -1385,7 +1423,8 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                         LOGGER.debug("Skipped (dedup): %s in %s", photo.filename, album_name)
                         # Files synced before #91 still carry the download
                         # day as their date
-                        _apply_photo_date(existing_path, photo.created, _mtime)
+                        if _apply_photo_date(existing_path, photo.created, _mtime):
+                            progress.files_changed += 1
                         # Don't increment skipped_photos — these are already
                         # counted in the manifest pre-seed at sync start.
                         progress.save_throttled()

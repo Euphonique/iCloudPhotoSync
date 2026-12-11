@@ -424,9 +424,67 @@ def get_sync_config(account_id):
                 defaults[k].update(v)
             else:
                 defaults[k] = v
-        return defaults
     except (FileNotFoundError, json.JSONDecodeError):
-        return defaults
+        pass
+    return _migrate_sources(defaults)
+
+
+def _migrate_sources(config):
+    """Albums-tab ticks are the only "what to sync" switches since 1.10.
+
+    Before, "All Photos" of the own library was ticked in the Albums tab but
+    only photostream.enabled (Settings) counted, and albums.enabled switched
+    all ticked albums off. Fold both into the ticks once; derived from the
+    old fields only, so it is stable until the next save persists it.
+    """
+    if config.get("sources_version", 1) >= 2:
+        return config
+    albums = config.setdefault("albums", {})
+    selected = albums.setdefault("selected", {})
+    if not albums.get("enabled", True):
+        for name in selected:
+            selected[name] = False
+    selected["All Photos"] = bool(config.get("photostream", {}).get("enabled", True))
+    albums["enabled"] = True
+    config["sources_version"] = 2
+    return config
+
+
+IMMICH_MODES = ("off", "scan")
+
+
+def get_immich_settings(account_id):
+    """Immich settings of an account. Kept out of sync_config.json, which
+    the settings tab rewrites as a whole and returns to the browser."""
+    settings = {"mode": "off", "url": "", "api_key_enc": "",
+                "library_id": "", "library_name": ""}
+    try:
+        with open(os.path.join(get_account_dir(account_id), "immich.json"), "r") as f:
+            saved = json.load(f)
+        settings.update({k: v for k, v in saved.items() if k in settings})
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    if settings["mode"] not in IMMICH_MODES:
+        settings["mode"] = "off"
+    return settings
+
+
+def save_immich_settings(account_id, settings):
+    os.makedirs(get_account_dir(account_id), exist_ok=True)
+    atomic_write_json(os.path.join(get_account_dir(account_id), "immich.json"), settings, indent=2)
+
+
+def get_immich_state(account_id):
+    """Outcome of the last Immich action after a sync (written by the engine)."""
+    try:
+        with open(os.path.join(get_account_dir(account_id), "immich_state.json"), "r") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_immich_state(account_id, state):
+    atomic_write_json(os.path.join(get_account_dir(account_id), "immich_state.json"), state)
 
 
 def save_sync_config(account_id, config):

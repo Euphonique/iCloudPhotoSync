@@ -30,6 +30,7 @@ from handlers import log as log_handler
 from handlers import move as move_handler
 from handlers import update as update_handler
 from handlers import notify as notify_handler
+from handlers import immich as immich_handler
 
 HANDLERS = {
     "status": status_handler.handle,
@@ -42,6 +43,7 @@ HANDLERS = {
     "move": move_handler.handle,
     "update": update_handler.handle,
     "notify": notify_handler.handle,
+    "immich": immich_handler.handle,
 }
 
 # The frontend sends everything as POST. GET stays open only for reads, so
@@ -56,6 +58,7 @@ GET_ACTIONS = {
     ("log", "list"), ("log", "get_level"), ("log", "get_retention"),
     ("move", "status"),
     ("notify", "get"),
+    ("immich", "get"),
     ("sync", "status"),
     ("update", "check"),
 }
