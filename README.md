@@ -133,7 +133,6 @@ Sadly had to remove the Shared Albums feature from Settings, Albums tab, and syn
 Not affiliated with or endorsed by Apple Inc. "Apple", "iCloud", and related marks are trademarks of Apple Inc.
 
 
-## Star History
 
 <a href="https://www.star-history.com/?repos=euphonique%2Ficloudphotosync&type=date&legend=top-left">
  <picture>
