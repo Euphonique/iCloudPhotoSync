@@ -457,7 +457,9 @@ def get_immich_settings(account_id):
     """Immich settings of an account. Kept out of sync_config.json, which
     the settings tab rewrites as a whole and returns to the browser."""
     settings = {"mode": "off", "url": "", "api_key_enc": "",
-                "library_id": "", "library_name": ""}
+                "library_id": "", "library_name": "",
+                # upload mode: what to carry over besides the file
+                "sync_albums": True, "sync_favorites": True, "sync_location": True}
     try:
         with open(os.path.join(get_account_dir(account_id), "immich.json"), "r") as f:
             saved = json.load(f)

@@ -234,6 +234,28 @@ class PhotoAsset:
         live = m.get("resOriginalVidComplRes", {}).get("value", {})
         self.is_live = bool(live.get("downloadURL")) and not self.is_video
 
+        self.is_favorite = bool(a.get("isFavorite", {}).get("value"))
+
+    @property
+    def location(self):
+        """(lat, lon) as shown in Photos, or None.
+
+        locationEnc is a base64 binary plist with lat/lon/alt — not
+        encrypted despite the name.
+        """
+        raw = ((self._asset or {}).get("fields", {}).get("locationEnc") or {}).get("value")
+        if not raw:
+            return None
+        try:
+            import plistlib
+            loc = plistlib.loads(base64.b64decode(raw))
+            lat, lon = float(loc["lat"]), float(loc["lon"])
+        except Exception:
+            return None
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+            return None
+        return lat, lon
+
     @staticmethod
     def _fix_url(url):
         """Replace ${f} placeholder in iCloud download URLs."""

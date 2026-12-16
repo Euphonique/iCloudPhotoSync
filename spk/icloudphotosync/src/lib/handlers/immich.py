@@ -75,6 +75,9 @@ def _parse(account_id, params):
     settings["url"] = url
     settings["library_id"] = str(data.get("library_id", "")).strip()
     settings["library_name"] = str(data.get("library_name", "")).strip()[:200]
+    for flag in ("sync_albums", "sync_favorites", "sync_location"):
+        if flag in data:
+            settings[flag] = bool(data[flag])
     if data.get("clear_api_key"):
         settings["api_key_enc"] = ""
     return settings, new_key, None

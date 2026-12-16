@@ -3598,6 +3598,12 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                       emptyText: T("immich:placeholder_library") },
                     this.scanHelp,
                     this.uploadHelp,
+                    { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "immich_sync_albums",
+                      boxLabel: T("immich:checkbox_albums"), hidden: true, checked: true },
+                    { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "immich_sync_favorites",
+                      boxLabel: T("immich:checkbox_favorites"), hidden: true, checked: true },
+                    { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "immich_sync_location",
+                      boxLabel: T("immich:checkbox_location"), hidden: true, checked: true },
                     { xtype: "displayfield", hideLabel: true, name: "immich_last_scan", value: "" },
                     this.failedBox
                 ]}
@@ -3649,6 +3655,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
         key.emptyText = data.has_api_key ? T("immich:placeholder_key_saved") : "";
         key.applyEmptyText();
         f("immich_mode").setValue(data.mode || "off");
+        f("immich_sync_albums").setValue(data.sync_albums !== false);
+        f("immich_sync_favorites").setValue(data.sync_favorites !== false);
+        f("immich_sync_location").setValue(data.sync_location !== false);
         this._modeUi(data.mode || "off");
         // Show the saved library until a connection test lists them all
         this.libraryStore.loadData(data.library_id ? [[data.library_id, data.library_name || data.library_id]] : []);
@@ -3660,6 +3669,10 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
         this._field("immich_library").setVisible(mode === "scan");
         this.scanHelp.setVisible(mode === "scan");
         this.uploadHelp.setVisible(mode === "upload");
+        var self = this;
+        ["immich_sync_albums", "immich_sync_favorites", "immich_sync_location"].forEach(function (n) {
+            self._field(n).setVisible(mode === "upload");
+        });
         this.failedBox.setVisible(mode === "upload");
         this.doLayout();
     },
@@ -3671,6 +3684,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
         if (mode === "upload" && state.last_upload_at) {
             html = T("immich:last_upload", [enc(new Date(state.last_upload_at * 1000).toLocaleString()),
                 state.uploaded || 0, state.duplicates || 0, state.failed || 0]);
+            if (state.favorited || state.located) {
+                html += "<br>" + T("immich:last_extras", [state.favorited || 0, state.located || 0]);
+            }
             if (state.upload_error) {
                 html += '<br><span style="color:#c00;">' + enc(state.upload_error) + '</span>';
             }
@@ -3698,7 +3714,10 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
             api_key: f("immich_api_key").getValue(),
             mode: f("immich_mode").getValue(),
             library_id: libId,
-            library_name: rec ? rec.get("label") : ""
+            library_name: rec ? rec.get("label") : "",
+            sync_albums: f("immich_sync_albums").getValue(),
+            sync_favorites: f("immich_sync_favorites").getValue(),
+            sync_location: f("immich_sync_location").getValue()
         };
     },
 

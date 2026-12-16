@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS immich_assets (
     status           TEXT NOT NULL,
     attempts         INTEGER DEFAULT 0,
     last_error       TEXT,
-    updated_at       INTEGER NOT NULL
+    updated_at       INTEGER NOT NULL,
+    favorite_synced  INTEGER DEFAULT 0,
+    location_synced  INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS immich_albums (
     album_key        TEXT PRIMARY KEY,
@@ -76,7 +78,17 @@ def _connect(account_id):
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_CREATE_SQL)
+    _add_columns(conn)
     return conn
+
+
+def _add_columns(conn):
+    """Columns added after a table was first created (beta databases)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(immich_assets)")}
+    for col in ("favorite_synced", "location_synced"):
+        if col not in cols:
+            conn.execute("ALTER TABLE immich_assets ADD COLUMN %s INTEGER DEFAULT 0" % col)
+    conn.commit()
 
 
 def is_synced(account_id, record_id, album, checksum=None):
@@ -402,6 +414,42 @@ def immich_retry_failed(account_id):
         cur = conn.execute("UPDATE immich_assets SET attempts = 0 WHERE status = 'error'")
         conn.commit()
         return cur.rowcount
+    finally:
+        conn.close()
+
+
+def immich_extras_todo(account_id, record_ids):
+    """For records in Immich: {record_id: (asset_id, favorite_synced, location_synced)}"""
+    if not record_ids:
+        return {}
+    conn = _connect(account_id)
+    try:
+        out = {}
+        ids = list(record_ids)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            rows = conn.execute(
+                "SELECT record_id, immich_asset_id, favorite_synced, location_synced "
+                "FROM immich_assets WHERE status IN ('uploaded', 'duplicate') "
+                "AND immich_asset_id IS NOT NULL AND record_id IN (%s)"
+                % ",".join("?" * len(chunk)), chunk
+            ).fetchall()
+            out.update({r["record_id"]: (r["immich_asset_id"], r["favorite_synced"],
+                                         r["location_synced"]) for r in rows})
+        return out
+    finally:
+        conn.close()
+
+
+def immich_mark_flag(account_id, record_ids, flag):
+    """Set favorite_synced or location_synced for records."""
+    if flag not in ("favorite_synced", "location_synced"):
+        raise ValueError(flag)
+    conn = _connect(account_id)
+    try:
+        conn.executemany("UPDATE immich_assets SET %s = 1 WHERE record_id = ?" % flag,
+                         [(r,) for r in record_ids])
+        conn.commit()
     finally:
         conn.close()
 

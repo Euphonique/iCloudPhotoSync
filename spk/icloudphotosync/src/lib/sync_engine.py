@@ -1200,17 +1200,19 @@ def _run_sync_locked(account_id):
         for album_name, folder_key, subfolder, _count, _latest in plan:
             if should_stop(account_id):
                 break
+            album_meta = {} if uploader else None
             failures = _sync_album(
                 account_id, photos_svc, album_name,
                 target_dir, sync_config, progress,
                 folder_key=folder_key,
                 subfolder=subfolder,
-                client=client
+                client=client,
+                meta=album_meta
             )
             if failures:
                 heic_convert_failures.extend(failures)
             if uploader:
-                uploader.album(album_name, folder_key)
+                uploader.album(album_name, folder_key, album_meta)
         if uploader:
             uploader.finish()
 
@@ -1269,15 +1271,21 @@ class _ImmichUploader:
         self.client = immich_client.ImmichClient(settings["url"], key)
         self.account_id = account_id
         self.progress = progress
+        self.albums = settings.get("sync_albums", True)
+        self.favorites = settings.get("sync_favorites", True)
+        self.locations = settings.get("sync_location", True)
         self.uploaded = self.duplicates = self.failed = 0
+        self.favorited = self.located = 0
         self.broken = None
 
-    def album(self, album_name, folder_key):
+    def album(self, album_name, folder_key, meta=None):
+        """meta: {record_id: (is_favorite, (lat, lon) or None)} of this pass."""
         if self.broken or should_stop(self.account_id):
             return
         try:
             self._upload_pending(album_name)
-            if folder_key in ("albums", "shared_library_albums"):
+            self._extras(meta or {})
+            if self.albums and folder_key in ("albums", "shared_library_albums"):
                 self._album_membership(album_name)
         except self.ic.ImmichError as e:
             if e.kind in self._FATAL:
@@ -1346,6 +1354,38 @@ class _ImmichUploader:
                                   "duplicate" if status == "duplicate" else "uploaded",
                                   sha1=sha, asset_id=asset_id)
 
+    def _extras(self, meta):
+        """Favorite and location from iCloud, each applied once per photo.
+
+        A favorite is only ever set (unfavoring in Immich sticks). A
+        location is only filled in where Immich has none after reading the
+        file's metadata; until Immich has read it, the photo is retried
+        next run.
+        """
+        if not meta or not (self.favorites or self.locations):
+            return
+        todo = sync_manifest.immich_extras_todo(self.account_id, list(meta))
+        if self.favorites:
+            fav = [(r, a) for r, (a, done, _) in todo.items() if not done and meta[r][0]]
+            for i in range(0, len(fav), 500):
+                chunk = fav[i:i + 500]
+                self.client.set_favorite([a for _, a in chunk])
+                sync_manifest.immich_mark_flag(self.account_id, [r for r, _ in chunk], "favorite_synced")
+                self.favorited += len(chunk)
+        if self.locations:
+            checked = []
+            for r, (a, _, done) in todo.items():
+                if done or not meta[r][1] or should_stop(self.account_id):
+                    continue
+                extracted, lat, lon = self.client.asset_location(a)
+                if not extracted:
+                    continue
+                if lat is None or lon is None:
+                    self.client.set_location(a, *meta[r][1])
+                    self.located += 1
+                checked.append(r)
+            sync_manifest.immich_mark_flag(self.account_id, checked, "location_synced")
+
     def _album_membership(self, album_key):
         """Add the album's photos to the Immich album of the same name.
 
@@ -1379,13 +1419,16 @@ class _ImmichUploader:
         state = config_manager.get_immich_state(self.account_id)
         state.update({"last_upload_at": int(time.time()), "uploaded": self.uploaded,
                       "duplicates": self.duplicates, "failed": self.failed,
+                      "favorited": self.favorited, "located": self.located,
                       "upload_error": self.broken or ""})
         try:
             config_manager.save_immich_state(self.account_id, state)
         except OSError:
             LOGGER.exception("Could not save Immich state")
-        LOGGER.info("Immich: %d uploaded, %d already there, %d failed",
-                    self.uploaded, self.duplicates, self.failed)
+        LOGGER.info("Immich: %d uploaded, %d already there, %d failed, "
+                    "%d marked favorite, %d location(s) added",
+                    self.uploaded, self.duplicates, self.failed,
+                    self.favorited, self.located)
         if self.broken or self.failed:
             self.progress.warnings = self.progress.warnings or []
             if self.broken:
@@ -1426,8 +1469,12 @@ def _trigger_immich_scan(account_id, progress):
         LOGGER.exception("Could not save Immich state")
 
 
-def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, progress, folder_key, subfolder, client=None):
-    """Sync a single album."""
+def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, progress, folder_key, subfolder, client=None, meta=None):
+    """Sync a single album.
+
+    meta: if a dict, filled with {record_id: (is_favorite, location)} of
+    every photo seen, for the Immich upload.
+    """
     heic_convert_failures = []
     progress.current_album = album_name
     progress.save()
@@ -1568,6 +1615,8 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                 LOGGER.debug("Skipped (pagination duplicate): %s in %s", photo.filename, album_name)
                 continue
             seen_record_ids.add(photo.id)
+            if meta is not None:
+                meta[photo.manifest_id] = (photo.is_favorite, photo.location)
 
             redownload_path = None
             if photo.id in synced_checksums:

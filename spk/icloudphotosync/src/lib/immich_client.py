@@ -24,8 +24,8 @@ _UPLOAD_TIMEOUT = (20, 1800)
 # API-key permissions each mode needs ("all" covers everything)
 MODE_PERMISSIONS = {
     "scan": ("library.read", "library.update"),
-    "upload": ("asset.upload", "asset.read", "album.read", "album.create",
-               "albumAsset.create"),
+    "upload": ("asset.upload", "asset.read", "asset.update", "album.read",
+               "album.create", "albumAsset.create"),
 }
 
 
@@ -116,6 +116,19 @@ class ImmichClient:
                 files={"assetData": (filename, f, "application/octet-stream")},
                 headers={"x-immich-checksum": sha1}, timeout=_UPLOAD_TIMEOUT)
         return data.get("id"), data.get("status")
+
+    def set_favorite(self, asset_ids):
+        self._request("PUT", "/assets", json={"ids": list(asset_ids), "isFavorite": True})
+
+    def asset_location(self, asset_id):
+        """(metadata_extracted, lat, lon) — lat/lon None when Immich has none."""
+        a = self._request("GET", "/assets/%s" % urllib.parse.quote(asset_id, safe="")) or {}
+        exif = a.get("exifInfo") or {}
+        return bool(exif.get("fileSizeInByte")), exif.get("latitude"), exif.get("longitude")
+
+    def set_location(self, asset_id, lat, lon):
+        self._request("PUT", "/assets/%s" % urllib.parse.quote(asset_id, safe=""),
+                      json={"latitude": lat, "longitude": lon})
 
     def find_album(self, name):
         """Id of an owned album with exactly this name, or None."""
