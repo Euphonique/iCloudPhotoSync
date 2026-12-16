@@ -192,6 +192,7 @@ msg_reset_failed	=	"Reset failed."
 section_target	=	"Target folder"
 section_notifications	=	"Notifications (all accounts)"
 msg_saved	=	"Settings saved."
+banner_immich_upload	=	"Upload to Immich is on (Immich tab): files are saved here as the original and uploaded from here, so the file format options below have no effect."
 
 [log]
 paging_display	=	"Entries {0} - {1} of {2}"

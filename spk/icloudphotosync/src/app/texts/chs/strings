@@ -192,6 +192,7 @@ msg_reset_failed	=	"重置失败。"
 section_target	=	"目标文件夹"
 section_notifications	=	"通知（所有账户）"
 msg_saved	=	"设置已保存。"
+banner_immich_upload	=	"已启用上传到 Immich（Immich 标签页）：文件以原始格式保存在此处并从此处上传，因此下面的文件格式选项不起作用。"
 
 [log]
 paging_display	=	"条目 {0} - {1}，共 {2}"

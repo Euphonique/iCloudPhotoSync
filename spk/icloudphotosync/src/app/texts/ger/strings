@@ -192,6 +192,7 @@ msg_reset_failed	=	"Zurücksetzen fehlgeschlagen."
 section_target	=	"Zielordner"
 section_notifications	=	"Benachrichtigungen (alle Accounts)"
 msg_saved	=	"Einstellungen gespeichert."
+banner_immich_upload	=	"Der Upload zu Immich ist aktiv (Tab Immich): Dateien werden hier als Original gespeichert und von hier hochgeladen, die Formatoptionen unten wirken daher nicht."
 
 [log]
 paging_display	=	"Einträge {0} - {1} von {2}"

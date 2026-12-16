@@ -192,6 +192,7 @@ msg_reset_failed	=	"Resetten mislukt."
 section_target	=	"Doelmap"
 section_notifications	=	"Meldingen (alle accounts)"
 msg_saved	=	"Instellingen opgeslagen."
+banner_immich_upload	=	"Uploaden naar Immich staat aan (tabblad Immich): bestanden worden hier als origineel opgeslagen en van hier geüpload, daarom hebben de bestandsformaatopties hieronder geen effect."
 
 [log]
 paging_display	=	"Items {0} - {1} van {2}"

@@ -2810,6 +2810,16 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
             }
         });
 
+        // Folder part: shown while the Immich upload mode is on
+        this.immichBanner = new Ext.BoxComponent({
+            hidden: true,
+            autoEl: {
+                tag: "div",
+                style: "background:#e8f2fd;border-left:4px solid #057feb;padding:10px 14px;margin:0 0 12px 0;font-size:13px;color:#1f4f7a;",
+                html: SYNO.SDS.iCloudPhotoSync._T("settings:banner_immich_upload")
+            }
+        });
+
         this.settingsForm = new SYNO.ux.FormPanel({
             border: false,
             autoScroll: isFolder,
@@ -2819,6 +2829,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
             defaults: { anchor: "100%" },
             items: isFolder ? [
                 this.syncBlockedBanner,
+                this.immichBanner,
                 { xtype: "syno_fieldset", title: SYNO.SDS.iCloudPhotoSync._T("settings:section_target"), items: [
                     this.targetDirComposite
                 ]},
@@ -2945,6 +2956,27 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
                 if (f && f.setDisabled) f.setDisabled(running);
             });
         }
+        this._lockFormatFields();
+    },
+
+    // Upload mode always stores and uploads the original file, so the
+    // format options of the folder target have no effect then.
+    setImmichMode: function (mode) {
+        if (this.part !== "folder") return;
+        this._immichUpload = mode === "upload";
+        this.immichBanner.setVisible(this._immichUpload);
+        this._lockFormatFields();
+        this.doLayout();
+    },
+
+    _lockFormatFields: function () {
+        if (this.part !== "folder") return;
+        var lock = !!(this._immichUpload || this._syncRunning);
+        var self = this;
+        ["formats", "jpg_quality", "format_folders"].forEach(function (n) {
+            var f = self._field(n);
+            if (f) f.setDisabled(lock);
+        });
     },
 
     _openFolderChooser: function () {
@@ -3029,6 +3061,13 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
         this.currentAccountId = accountId;
         this._loadSeq = (this._loadSeq || 0) + 1;
         var seq = this._loadSeq;
+
+        if (this.part === "folder") {
+            this.setImmichMode("off");
+            this.appWin.apiRequest("immich", { action: "get", account_id: accountId }, function (success, data) {
+                if (seq === self._loadSeq && success && data) self.setImmichMode(data.mode);
+            });
+        }
 
         this.settingsForm.getForm().reset();
 
@@ -3795,6 +3834,11 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                 return;
             }
             self._apply(data);
+            Ext.ComponentMgr.all.each(function (c) {
+                if (c instanceof SYNO.SDS.iCloudPhotoSync.SyncSettings && c.currentAccountId === self.accountId) {
+                    c.setImmichMode(data.mode);
+                }
+            });
             SYNO.SDS.iCloudPhotoSync._showMsg(T("immich:tab"), T("immich:msg_saved"), "info");
         });
     }
