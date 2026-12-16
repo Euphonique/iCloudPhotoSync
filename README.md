@@ -131,3 +131,14 @@ Sadly had to remove the Shared Albums feature from Settings, Albums tab, and syn
 ## Disclaimer
 
 Not affiliated with or endorsed by Apple Inc. "Apple", "iCloud", and related marks are trademarks of Apple Inc.
+
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=euphonique%2Ficloudphotosync&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=euphonique/icloudphotosync&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=euphonique/icloudphotosync&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=euphonique/icloudphotosync&type=date&legend=top-left" />
+ </picture>
+</a>
