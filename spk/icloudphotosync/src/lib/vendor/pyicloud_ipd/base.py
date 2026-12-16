@@ -450,6 +450,9 @@ class PyiCloudService:
             "X-Apple-OAuth-Response-Mode": "web_message",
             "X-Apple-OAuth-Response-Type": "code",
             "X-Apple-OAuth-State": self.client_id,
+            # Required since 2026-12-12: without it signin/init answers 503
+            # (icloud_photos_downloader#1557, #95/#96)
+            "X-Apple-Frame-Id": self.client_id,
             "X-Apple-Widget-Key": WIDGET_KEY,
         }
         scnt = self.session_data.get("scnt")
