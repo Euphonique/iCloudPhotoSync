@@ -5,6 +5,8 @@ Actions:
   get   — Settings (the API key is never returned) and the last scan result
   set   — Save settings; an empty API key keeps the stored one
   test  — Check the submitted settings: version, user, permissions, libraries
+  failed — Files that could not be uploaded after several attempts
+  retry  — Try those files again on the next sync
 """
 import json
 import os
@@ -27,6 +29,12 @@ def handle(params):
         return _set(account_id, params)
     if action == "test":
         return _test(account_id, params)
+    if action == "failed":
+        import sync_manifest
+        return {"success": True, "data": {"files": sync_manifest.immich_failed(account_id)}}
+    if action == "retry":
+        import sync_manifest
+        return {"success": True, "data": {"count": sync_manifest.immich_retry_failed(account_id)}}
     return {"success": False, "error": {"code": 101, "message": "Unknown action"}}
 
 
@@ -88,6 +96,9 @@ def _set(account_id, params):
             settings["url"] and settings["api_key_enc"] and settings["library_id"]):
         return {"success": False, "error": {"code": 402, "message":
             "Library scan needs URL, API key and a library"}}
+    if settings["mode"] == "upload" and not (settings["url"] and settings["api_key_enc"]):
+        return {"success": False, "error": {"code": 402, "message":
+            "Upload needs URL and API key"}}
     config_manager.save_immich_settings(account_id, settings)
     return {"success": True, "data": _public(account_id, settings)}
 
@@ -100,7 +111,7 @@ def _test(account_id, params):
     if not settings["url"]:
         return {"success": False, "error": {"code": 402, "message": "Immich URL required"}}
     try:
-        info = immich_client.check(settings["url"], _api_key(settings, new_key))
+        info = immich_client.check(settings["url"], _api_key(settings, new_key), settings["mode"])
     except immich_client.ImmichError as e:
         return {"success": False, "error": {"code": 403, "message": str(e)}}
     return {"success": True, "data": info}

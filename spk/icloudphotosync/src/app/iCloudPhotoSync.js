@@ -3545,6 +3545,21 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
 
         this.libraryStore = new Ext.data.ArrayStore({ fields: ["id", "label"], data: [] });
 
+        var help = function (key) {
+            return new Ext.BoxComponent({ hidden: true, html:
+                '<div style="font-size: 11px; color: #888; margin: 2px 0 6px 145px;">' + T(key) + '</div>' });
+        };
+        this.scanHelp = help("immich:help_scan");
+        this.uploadHelp = help("immich:help_upload");
+        this.failedBox = new Ext.Container({
+            hidden: true, layout: "hbox", style: "margin: 4px 0 0 145px;",
+            items: [
+                new SYNO.ux.Button({ text: T("immich:btn_show_failed"), handler: function () { self.showFailed(); } }),
+                { xtype: "box", width: 10 },
+                new SYNO.ux.Button({ text: T("immich:btn_retry_failed"), handler: function () { self.retryFailed(); } })
+            ]
+        });
+
         this.form = new SYNO.ux.FormPanel({
             border: false,
             autoScroll: true,
@@ -3568,20 +3583,23 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                     { xtype: "syno_combobox", fieldLabel: T("immich:label_mode"), name: "immich_mode",
                       store: new Ext.data.ArrayStore({ fields: ["val", "label"], data: [
                           ["off", T("immich:mode_off")],
-                          ["scan", T("immich:mode_scan")]
+                          ["scan", T("immich:mode_scan")],
+                          ["upload", T("immich:mode_upload")]
                       ]}),
                       displayField: "label", valueField: "val",
-                      mode: "local", triggerAction: "all", editable: false, value: "off" },
-                    { xtype: "syno_combobox", fieldLabel: T("immich:label_library"), name: "immich_library",
+                      mode: "local", triggerAction: "all", editable: false, value: "off",
+                      listeners: { select: function (c, rec) { self._modeUi(rec.get("val")); } } },
+                    { xtype: "syno_combobox", fieldLabel: T("immich:label_library"), name: "immich_library", hidden: true,
                       store: this.libraryStore,
                       // Library names come from the Immich server — never render them as HTML
                       tpl: '<tpl for="."><div class="x-combo-list-item">{label:htmlEncode}</div></tpl>',
                       displayField: "label", valueField: "id",
                       mode: "local", triggerAction: "all", editable: false,
                       emptyText: T("immich:placeholder_library") },
-                    { xtype: "displayfield", hideLabel: true,
-                      value: '<div style="font-size: 11px; color: #888; margin: 2px 0 0 145px;">' + T("immich:help_scan") + '</div>' },
-                    { xtype: "displayfield", hideLabel: true, name: "immich_last_scan", value: "" }
+                    this.scanHelp,
+                    this.uploadHelp,
+                    { xtype: "displayfield", hideLabel: true, name: "immich_last_scan", value: "" },
+                    this.failedBox
                 ]}
             ],
             fbar: { items: [this.saveBtn] }
@@ -3631,16 +3649,32 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
         key.emptyText = data.has_api_key ? T("immich:placeholder_key_saved") : "";
         key.applyEmptyText();
         f("immich_mode").setValue(data.mode || "off");
+        this._modeUi(data.mode || "off");
         // Show the saved library until a connection test lists them all
         this.libraryStore.loadData(data.library_id ? [[data.library_id, data.library_name || data.library_id]] : []);
         f("immich_library").setValue(data.library_id || "");
         this._showState(data.state || {});
     },
 
+    _modeUi: function (mode) {
+        this._field("immich_library").setVisible(mode === "scan");
+        this.scanHelp.setVisible(mode === "scan");
+        this.uploadHelp.setVisible(mode === "upload");
+        this.failedBox.setVisible(mode === "upload");
+        this.doLayout();
+    },
+
     _showState: function (state) {
         var T = SYNO.SDS.iCloudPhotoSync._T, enc = this._enc;
         var html = "";
-        if (state.last_scan_at) {
+        var mode = this._field("immich_mode").getValue();
+        if (mode === "upload" && state.last_upload_at) {
+            html = T("immich:last_upload", [enc(new Date(state.last_upload_at * 1000).toLocaleString()),
+                state.uploaded || 0, state.duplicates || 0, state.failed || 0]);
+            if (state.upload_error) {
+                html += '<br><span style="color:#c00;">' + enc(state.upload_error) + '</span>';
+            }
+        } else if (mode === "scan" && state.last_scan_at) {
             var when = new Date(state.last_scan_at * 1000).toLocaleString();
             html = state.last_scan_ok
                 ? T("immich:last_scan_ok", [enc(when)])
@@ -3697,6 +3731,33 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                 combo.setValue(current);
             }
         }, 60000);
+    },
+
+    showFailed: function () {
+        var T = SYNO.SDS.iCloudPhotoSync._T, enc = this._enc;
+        this.appWin.apiRequest("immich", { action: "failed", account_id: this.accountId }, function (success, data, errMsg) {
+            if (!success) {
+                SYNO.SDS.iCloudPhotoSync._showMsg(T("overview:status_error"), enc(errMsg || ""), "error");
+                return;
+            }
+            var files = data.files || [];
+            var html = files.length ? files.slice(0, 50).map(function (f) {
+                return "<b>" + enc(f.filename || f.record_id) + "</b><br>" + enc(f.last_error || "");
+            }).join("<br><br>") : T("immich:no_failed");
+            if (files.length > 50) html += "<br><br>…";
+            SYNO.SDS.iCloudPhotoSync._showDialog({ title: T("immich:btn_show_failed"),
+                msg: '<div style="max-height: 300px; overflow: auto;">' + html + '</div>',
+                level: "info", width: 560, height: 420 });
+        });
+    },
+
+    retryFailed: function () {
+        var T = SYNO.SDS.iCloudPhotoSync._T;
+        this.appWin.apiRequest("immich", { action: "retry", account_id: this.accountId }, function (success, data) {
+            SYNO.SDS.iCloudPhotoSync._showMsg(T("immich:tab"),
+                success ? T("immich:msg_retry", [data.count || 0]) : T("settings:error_save_failed"),
+                success ? "info" : "error");
+        });
     },
 
     saveSettings: function () {

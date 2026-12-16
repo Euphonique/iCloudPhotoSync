@@ -34,7 +34,31 @@ CREATE TABLE IF NOT EXISTS synced_photos (
 CREATE INDEX IF NOT EXISTS idx_album ON synced_photos (album);
 CREATE INDEX IF NOT EXISTS idx_checksum ON synced_photos (checksum);
 CREATE INDEX IF NOT EXISTS idx_local_path ON synced_photos (local_path);
+-- Immich upload state: one row per iCloud record, independent of albums
+-- and of the local file (kept when the sync manifest is reset, since it
+-- describes what exists on the Immich server).
+CREATE TABLE IF NOT EXISTS immich_assets (
+    record_id        TEXT PRIMARY KEY,
+    sha1             TEXT,
+    immich_asset_id  TEXT,
+    status           TEXT NOT NULL,
+    attempts         INTEGER DEFAULT 0,
+    last_error       TEXT,
+    updated_at       INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS immich_albums (
+    album_key        TEXT PRIMARY KEY,
+    immich_album_id  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS immich_album_assets (
+    album_key  TEXT NOT NULL,
+    record_id  TEXT NOT NULL,
+    PRIMARY KEY (album_key, record_id)
+);
 """
+
+IMMICH_DONE = ("uploaded", "duplicate")
+IMMICH_MAX_ATTEMPTS = 5
 
 
 def _db_path(account_id):
@@ -241,3 +265,143 @@ def clear_all(account_id):
         conn.commit()
     finally:
         conn.close()
+
+
+# --- Immich upload state ---
+
+def immich_pending(account_id, album):
+    """Rows of an album whose file is not (yet) in Immich.
+
+    Live Photo videos ("<id>#live") come first so the still image can be
+    linked to an already uploaded video.
+    """
+    conn = _connect(account_id)
+    try:
+        rows = conn.execute(
+            "SELECT s.record_id, s.filename, s.local_path, s.created "
+            "FROM synced_photos s LEFT JOIN immich_assets i ON i.record_id = s.record_id "
+            "WHERE s.album = ? AND (i.record_id IS NULL OR "
+            "(i.status = 'error' AND i.attempts < ?)) "
+            "ORDER BY (s.record_id LIKE '%" + LIVE_SUFFIX + "') DESC, s.record_id",
+            (album, IMMICH_MAX_ATTEMPTS)
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def immich_asset_ids(account_id, record_ids):
+    """record_id -> Immich asset id for records already in Immich."""
+    if not record_ids:
+        return {}
+    conn = _connect(account_id)
+    try:
+        out = {}
+        ids = list(record_ids)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            rows = conn.execute(
+                "SELECT record_id, immich_asset_id FROM immich_assets "
+                "WHERE status IN ('uploaded', 'duplicate') AND record_id IN (%s)"
+                % ",".join("?" * len(chunk)), chunk
+            ).fetchall()
+            out.update({r["record_id"]: r["immich_asset_id"] for r in rows})
+        return out
+    finally:
+        conn.close()
+
+
+def immich_mark(account_id, record_id, status, sha1=None, asset_id=None, error=None):
+    """Store the Immich outcome of one record; errors count attempts."""
+    conn = _connect(account_id)
+    try:
+        conn.execute(
+            "INSERT INTO immich_assets (record_id, sha1, immich_asset_id, status, attempts, last_error, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(record_id) DO UPDATE SET "
+            "sha1 = COALESCE(excluded.sha1, sha1), "
+            "immich_asset_id = COALESCE(excluded.immich_asset_id, immich_asset_id), "
+            "status = excluded.status, "
+            "attempts = CASE WHEN excluded.status = 'error' THEN attempts + 1 ELSE attempts END, "
+            "last_error = excluded.last_error, updated_at = excluded.updated_at",
+            (record_id, sha1, asset_id, status, 1 if status == "error" else 0,
+             error, int(time.time()))
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def immich_album_id(account_id, album_key):
+    conn = _connect(account_id)
+    try:
+        row = conn.execute("SELECT immich_album_id FROM immich_albums WHERE album_key=?",
+                           (album_key,)).fetchone()
+        return row["immich_album_id"] if row else None
+    finally:
+        conn.close()
+
+
+def immich_set_album_id(account_id, album_key, immich_album_id):
+    conn = _connect(account_id)
+    try:
+        conn.execute("INSERT OR REPLACE INTO immich_albums (album_key, immich_album_id) VALUES (?, ?)",
+                     (album_key, immich_album_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def immich_album_missing(account_id, album_key):
+    """(record_id, asset_id) of an album's uploaded records not yet added
+    to its Immich album."""
+    conn = _connect(account_id)
+    try:
+        rows = conn.execute(
+            "SELECT s.record_id, i.immich_asset_id FROM synced_photos s "
+            "JOIN immich_assets i ON i.record_id = s.record_id "
+            "LEFT JOIN immich_album_assets a ON a.album_key = s.album AND a.record_id = s.record_id "
+            "WHERE s.album = ? AND i.status IN ('uploaded', 'duplicate') "
+            "AND i.immich_asset_id IS NOT NULL AND a.record_id IS NULL",
+            (album_key,)
+        ).fetchall()
+        return [(r["record_id"], r["immich_asset_id"]) for r in rows]
+    finally:
+        conn.close()
+
+
+def immich_mark_in_album(account_id, album_key, record_ids):
+    conn = _connect(account_id)
+    try:
+        conn.executemany("INSERT OR IGNORE INTO immich_album_assets (album_key, record_id) VALUES (?, ?)",
+                         [(album_key, r) for r in record_ids])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def immich_failed(account_id):
+    """Records that gave up after IMMICH_MAX_ATTEMPTS."""
+    conn = _connect(account_id)
+    try:
+        rows = conn.execute(
+            "SELECT i.record_id, i.last_error, i.attempts, s.filename, s.local_path "
+            "FROM immich_assets i LEFT JOIN synced_photos s ON s.record_id = i.record_id "
+            "WHERE i.status = 'error' AND i.attempts >= ? GROUP BY i.record_id",
+            (IMMICH_MAX_ATTEMPTS,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def immich_retry_failed(account_id):
+    """Give records that exhausted their attempts a fresh start."""
+    conn = _connect(account_id)
+    try:
+        cur = conn.execute("UPDATE immich_assets SET attempts = 0 WHERE status = 'error'")
+        conn.commit()
+        return cur.rowcount
+    finally:
+        conn.close()
+

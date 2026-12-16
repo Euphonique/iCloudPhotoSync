@@ -920,6 +920,10 @@ def _run_sync_locked(account_id):
         return progress
 
     sync_config = config_manager.get_sync_config(account_id)
+    if config_manager.get_immich_settings(account_id)["mode"] == "upload":
+        # Immich gets the originals: it shows HEIC itself, and only
+        # byte-identical files are recognised as duplicates
+        sync_config["formats"] = "original"
     raw_target = sync_config.get("target_dir", config_manager.DEFAULT_TARGET_DIR)
     target_dir = _resolve_target_dir(raw_target, account_id)
 
@@ -1184,6 +1188,15 @@ def _run_sync_locked(account_id):
         progress.save()
 
         heic_convert_failures = []
+        uploader = None
+        if config_manager.get_immich_settings(account_id)["mode"] == "upload":
+            try:
+                uploader = _ImmichUploader(
+                    account_id, config_manager.get_immich_settings(account_id), progress)
+            except Exception as e:
+                LOGGER.warning("Immich: upload not possible: %s", e)
+                progress.warnings = progress.warnings or []
+                progress.warnings.append("Immich upload not possible: %s" % e)
         for album_name, folder_key, subfolder, _count, _latest in plan:
             if should_stop(account_id):
                 break
@@ -1196,6 +1209,10 @@ def _run_sync_locked(account_id):
             )
             if failures:
                 heic_convert_failures.extend(failures)
+            if uploader:
+                uploader.album(album_name, folder_key)
+        if uploader:
+            uploader.finish()
 
         if should_stop(account_id):
             progress.status = "stopped"
@@ -1231,6 +1248,151 @@ def _run_sync_locked(account_id):
 
     clear_stop(account_id)
     return progress
+
+
+class _ImmichUploader:
+    """Uploads the files an album pass left in the target folder to Immich.
+
+    Works from the manifest, not from what was downloaded in this run: a
+    file whose upload failed or was interrupted is simply picked up again
+    next time, and files synced before the upload mode was switched on go
+    up on the first run. The local copy is kept (2.0 beta).
+    """
+
+    # Errors that concern the server or key, not a single file
+    _FATAL = ("connection", "auth", "permission")
+
+    def __init__(self, account_id, settings, progress):
+        import immich_client
+        self.ic = immich_client
+        key = config_manager.decrypt_secret(immich_client.SECRET_LABEL, settings["api_key_enc"])
+        self.client = immich_client.ImmichClient(settings["url"], key)
+        self.account_id = account_id
+        self.progress = progress
+        self.uploaded = self.duplicates = self.failed = 0
+        self.broken = None
+
+    def album(self, album_name, folder_key):
+        if self.broken or should_stop(self.account_id):
+            return
+        try:
+            self._upload_pending(album_name)
+            if folder_key in ("albums", "shared_library_albums"):
+                self._album_membership(album_name)
+        except self.ic.ImmichError as e:
+            if e.kind in self._FATAL:
+                self.broken = str(e)
+                LOGGER.warning("Immich: upload stopped for this run: %s", e)
+            else:
+                LOGGER.warning("Immich: album %r: %s", album_name, e)
+
+    def _fail(self, row, error, sha1=None):
+        self.failed += 1
+        sync_manifest.immich_mark(self.account_id, row["record_id"], "error", sha1=sha1, error=error)
+        LOGGER.warning("Immich: %s not uploaded: %s", row["local_path"], error)
+
+    def _upload_pending(self, album_name):
+        rows = sync_manifest.immich_pending(self.account_id, album_name)
+        if not rows:
+            return
+        LOGGER.info("Immich: uploading %d file(s) of %r", len(rows), album_name)
+        self.progress.current_album = "%s → Immich" % album_name
+        self.progress.save()
+        for i in range(0, len(rows), 100):
+            batch = []
+            for row in rows[i:i + 100]:
+                try:
+                    if os.path.getsize(row["local_path"]) == 0:
+                        raise OSError("empty file")
+                    batch.append((row, self.ic.sha1_file(row["local_path"])))
+                except OSError as e:
+                    self._fail(row, "local file: %s" % e)
+            if not batch:
+                continue
+            checks = self.client.bulk_upload_check([(r["record_id"], sha) for r, sha in batch])
+            for row, sha in batch:
+                if should_stop(self.account_id):
+                    return
+                self._upload_one(row, sha, checks.get(row["record_id"]))
+
+    def _upload_one(self, row, sha, check):
+        record_id = row["record_id"]
+        action, asset_id, _reason = check or ("accept", None, None)
+        if action == "reject" and asset_id:
+            # Already in Immich (same bytes) — just remember where
+            sync_manifest.immich_mark(self.account_id, record_id, "duplicate", sha1=sha, asset_id=asset_id)
+            self.duplicates += 1
+            return
+        live_id = None
+        if not record_id.endswith(sync_manifest.LIVE_SUFFIX):
+            video = record_id + sync_manifest.LIVE_SUFFIX
+            live_id = sync_manifest.immich_asset_ids(self.account_id, [video]).get(video)
+        try:
+            asset_id, status = self.client.upload(
+                row["local_path"], row["filename"], row["created"], sha, live_video_id=live_id)
+        except self.ic.ImmichError as e:
+            if e.kind in self._FATAL:
+                raise
+            self._fail(row, str(e), sha)
+            return
+        except OSError as e:
+            self._fail(row, "local file: %s" % e, sha)
+            return
+        if status == "duplicate":
+            self.duplicates += 1
+        else:
+            self.uploaded += 1
+        sync_manifest.immich_mark(self.account_id, record_id,
+                                  "duplicate" if status == "duplicate" else "uploaded",
+                                  sha1=sha, asset_id=asset_id)
+
+    def _album_membership(self, album_key):
+        """Add the album's photos to the Immich album of the same name.
+
+        Only ever adds: an existing album of that name is reused, nothing
+        is renamed, removed or deleted. The mapping is kept by id, so a
+        rename in Immich does not create a second album.
+        """
+        missing = [(r, a) for r, a in sync_manifest.immich_album_missing(self.account_id, album_key)
+                   if not r.endswith(sync_manifest.LIVE_SUFFIX)]
+        if not missing:
+            return
+        album_id = sync_manifest.immich_album_id(self.account_id, album_key)
+        for attempt in (1, 2):
+            if not album_id:
+                album_id = self.client.find_album(album_key) or self.client.create_album(album_key)
+                sync_manifest.immich_set_album_id(self.account_id, album_key, album_id)
+            try:
+                for i in range(0, len(missing), 500):
+                    chunk = missing[i:i + 500]
+                    self.client.add_to_album(album_id, [a for _, a in chunk])
+                    sync_manifest.immich_mark_in_album(self.account_id, album_key, [r for r, _ in chunk])
+                LOGGER.info("Immich: %d photo(s) added to album %r", len(missing), album_key)
+                return
+            except self.ic.ImmichError as e:
+                if e.kind == "not_found" and attempt == 1:
+                    album_id = None  # deleted in Immich — find or create it again
+                    continue
+                raise
+
+    def finish(self):
+        state = config_manager.get_immich_state(self.account_id)
+        state.update({"last_upload_at": int(time.time()), "uploaded": self.uploaded,
+                      "duplicates": self.duplicates, "failed": self.failed,
+                      "upload_error": self.broken or ""})
+        try:
+            config_manager.save_immich_state(self.account_id, state)
+        except OSError:
+            LOGGER.exception("Could not save Immich state")
+        LOGGER.info("Immich: %d uploaded, %d already there, %d failed",
+                    self.uploaded, self.duplicates, self.failed)
+        if self.broken or self.failed:
+            self.progress.warnings = self.progress.warnings or []
+            if self.broken:
+                self.progress.warnings.append("Immich upload stopped: %s" % self.broken)
+            else:
+                self.progress.warnings.append(
+                    "%d file(s) could not be uploaded to Immich" % self.failed)
 
 
 def _trigger_immich_scan(account_id, progress):
@@ -1594,6 +1756,7 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
             except Exception as e:
                 if _is_connection_error(e):
                     return (photo, fname, fpath, False, True, False, False)
+                LOGGER.warning("Download of %s failed: %s", fname, e)
                 return (photo, fname, fpath, False, False, False, False)
             if not ok:
                 return (photo, fname, fpath, False, False, False, False)
@@ -1774,6 +1937,7 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                             refresh_retry_tasks.append((photo, url, fpath, fname))
                             refreshed += 1
                         else:
+                            LOGGER.warning("No fresh download URL for %s — skipped this run", fname)
                             with progress_lock:
                                 progress.failed_photos += 1
                     if refreshed:

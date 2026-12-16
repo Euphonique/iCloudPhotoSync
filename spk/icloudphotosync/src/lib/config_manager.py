@@ -450,7 +450,7 @@ def _migrate_sources(config):
     return config
 
 
-IMMICH_MODES = ("off", "scan")
+IMMICH_MODES = ("off", "scan", "upload")
 
 
 def get_immich_settings(account_id):

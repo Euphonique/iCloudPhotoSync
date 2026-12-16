@@ -5,7 +5,10 @@ Only what iCloud Photo Sync needs. The API key travels in the x-api-key
 header and is never logged; error messages carry the HTTP status, not the
 response body.
 """
+import datetime
+import hashlib
 import logging
+import os
 import urllib.parse
 
 import requests
@@ -15,6 +18,15 @@ LOGGER = logging.getLogger(__name__)
 SUPPORTED_MAJOR = 3
 SECRET_LABEL = "immich_api_key"
 _TIMEOUT = 20
+# Videos can be several GB: connect fast, but give the transfer time
+_UPLOAD_TIMEOUT = (20, 1800)
+
+# API-key permissions each mode needs ("all" covers everything)
+MODE_PERMISSIONS = {
+    "scan": ("library.read", "library.update"),
+    "upload": ("asset.upload", "asset.read", "album.read", "album.create",
+               "albumAsset.create"),
+}
 
 
 class ImmichError(Exception):
@@ -47,8 +59,8 @@ class ImmichClient:
 
     def _request(self, method, path, **kwargs):
         try:
-            r = self.session.request(method, self.base + path,
-                                     timeout=self.timeout, **kwargs)
+            kwargs.setdefault("timeout", self.timeout)
+            r = self.session.request(method, self.base + path, **kwargs)
         except requests.exceptions.SSLError as e:
             raise ImmichError("connection", "TLS error: %s" % e)
         except requests.exceptions.RequestException as e:
@@ -84,8 +96,56 @@ class ImmichClient:
     def scan_library(self, library_id):
         self._request("POST", "/libraries/%s/scan" % urllib.parse.quote(library_id, safe=""))
 
+    def bulk_upload_check(self, items):
+        """items: [(id, sha1_hex)] -> {id: (action, asset_id, reason)}"""
+        data = self._request("POST", "/assets/bulk-upload-check", json={
+            "assets": [{"id": i, "checksum": c} for i, c in items]})
+        return {r.get("id"): (r.get("action"), r.get("assetId"), r.get("reason"))
+                for r in (data or {}).get("results", [])}
 
-def check(url, api_key):
+    def upload(self, path, filename, created_ms, sha1, live_video_id=None):
+        """Upload one file. Returns (asset_id, status) — status "created"
+        or "duplicate" (Immich already had a file with this checksum)."""
+        when = _iso(created_ms) if created_ms else _iso(os.path.getmtime(path) * 1000)
+        fields = {"fileCreatedAt": when, "fileModifiedAt": when, "filename": filename}
+        if live_video_id:
+            fields["livePhotoVideoId"] = live_video_id
+        with open(path, "rb") as f:
+            data = self._request(
+                "POST", "/assets", data=fields,
+                files={"assetData": (filename, f, "application/octet-stream")},
+                headers={"x-immich-checksum": sha1}, timeout=_UPLOAD_TIMEOUT)
+        return data.get("id"), data.get("status")
+
+    def find_album(self, name):
+        """Id of an owned album with exactly this name, or None."""
+        albums = self._request("GET", "/albums", params={"name": name, "isOwned": "true"}) or []
+        albums = [a for a in albums if a.get("albumName") == name]
+        return albums[0]["id"] if albums else None
+
+    def create_album(self, name):
+        return self._request("POST", "/albums", json={"albumName": name})["id"]
+
+    def add_to_album(self, album_id, asset_ids):
+        """Add assets; ones already in the album are reported as errors by
+        Immich and simply ignored. Raises not_found if the album is gone."""
+        self._request("PUT", "/albums/%s/assets" % urllib.parse.quote(album_id, safe=""),
+                      json={"ids": list(asset_ids)})
+
+
+def _iso(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000.0, datetime.timezone.utc).isoformat()
+
+
+def sha1_file(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check(url, api_key, mode="scan"):
     """Connection test. Returns info for the UI, raises ImmichError."""
     client = ImmichClient(url, api_key)
     version, major = client.server_version()
@@ -102,13 +162,14 @@ def check(url, api_key):
     if major != SUPPORTED_MAJOR:
         info["warnings"].append(
             "Immich %s is not tested with this app (expected %d.x)." % (version, SUPPORTED_MAJOR))
-    needed = ("library.read", "library.update")
+    needed = MODE_PERMISSIONS.get(mode, ())
     if "all" not in perms:
         missing = [p for p in needed if p not in perms]
         if missing:
             info["warnings"].append("API key lacks permission: %s" % ", ".join(missing))
     if not info["is_admin"]:
-        info["warnings"].append("Library scans need an API key of an Immich admin.")
+        if mode == "scan":
+            info["warnings"].append("Library scans need an API key of an Immich admin.")
     else:
         try:
             info["libraries"] = [

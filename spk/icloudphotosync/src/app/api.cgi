@@ -58,7 +58,7 @@ GET_ACTIONS = {
     ("log", "list"), ("log", "get_level"), ("log", "get_retention"),
     ("move", "status"),
     ("notify", "get"),
-    ("immich", "get"),
+    ("immich", "get"), ("immich", "failed"),
     ("sync", "status"),
     ("update", "check"),
 }
