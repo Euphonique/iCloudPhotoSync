@@ -11,6 +11,7 @@ Built with the [SynoCommunity/spksrc](https://github.com/SynoCommunity/spksrc) c
 ## Features
 
 - **iCloud Photostream, Albums & Shared Libraries** — incremental sync with deduplication via hardlinks
+- **Immich integration** — upload photos straight into your Immich server (albums, favorites, Live Photos and locations included), or let Immich rescan an external library after each sync — see [Immich](#immich)
 - **Multi-account** — several Apple IDs side by side, each with its own settings
 - **Parallel downloads** — 1/2/4/8 configurable per account
 - **Folder structure** — year / year-month / year-month-day / flat
@@ -19,8 +20,23 @@ Built with the [SynoCommunity/spksrc](https://github.com/SynoCommunity/spksrc) c
 - **Live Photos** — optionally save the video part as `.MOV` next to the photo (same name, as Synology Photos and Apple's export expect)
 - **Apple 2FA** via trusted-device push or SMS fallback
 - **Native DSM UI** — built with SYNO.ux components
-- **Multi-language** — English and German
+- **Notifications** — email (own SMTP) or webhook (JSON, ntfy, Discord) when an iCloud session expires
+- **Multi-language** — English, German, Dutch and Simplified Chinese
 - **Unprivileged** — runs as `iCloudPhotoSync`, not root
+
+## Immich
+
+Each iCloud account can be connected to an [Immich](https://immich.app) server in the **Immich** tab. Create an API key in Immich under *Account Settings → API Keys* and pick what happens after each sync:
+
+| Action | Where the photos end up |
+|---|---|
+| **Nothing** | Target folder only (default) |
+| **Rescan external library** | Target folder; Immich reads it as an external library and rescans it after every sync that wrote files. Needs the API key of an Immich admin. |
+| **Upload to Immich** | Uploaded as original files into Immich's own storage. iCloud albums become Immich albums (an existing album with the same name is only added to, never changed), favorites and missing locations are carried over, Live Photos stay linked. |
+
+With **Upload to Immich**, a copy stays in the target folder by default. Switch off *Keep a copy in the target folder* to have each file deleted once Immich has confirmed it — Immich is then the only copy on your NAS, so make sure it is part of your backup.
+
+**Moving from an external library to uploads:** remove the external library in Immich *before* the first upload run. Nothing is lost either way, but until it is removed every photo shows up twice — Immich cannot recognise uploaded files as duplicates of external-library files.
 
 ## Prebuild Releases
 
@@ -119,6 +135,7 @@ Sadly had to remove the Shared Albums feature from Settings, Albums tab, and syn
 - Apple password is **never stored permanently** — it is only held temporarily during the 2FA handshake, encrypted with PBKDF2-derived keys and HMAC-authenticated, and kept in RAM only (`/dev/shm`). It is discarded immediately after authentication completes.
 - Session cookies stored under `/var/packages/icloudphotosync/var/accounts/{id}/session/` with restrictive file permissions (owner-only)
 - All API endpoints require a logged-in DSM user: every request is verified against DSM's `authenticate.cgi`, including the SynoToken when DSM's CSRF protection is enabled
+- Immich API keys and SMTP passwords are stored encrypted, never sent back to the browser, and only ever sent to the server they were entered for
 - No telemetry, no analytics, no phone-home
 
 
