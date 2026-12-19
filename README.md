@@ -4,7 +4,8 @@ Runs as a proper DSM app with its own tile, settings UI, scheduler daemon, and D
 
 Built with the [SynoCommunity/spksrc](https://github.com/SynoCommunity/spksrc) cross-compilation framework.
 
-<img width="1851" height="1129" alt="Unbenannt-1" src="https://github.com/user-attachments/assets/d5230266-5553-4aa1-88ca-030d1ae2570d" />
+<img width="928" height="537" alt="overview" src="https://github.com/user-attachments/assets/029344f9-c7df-4947-a967-44cded2bfd31" />
+
 
 ## Thanks for all the issue reports, commits and kind words. ♥️
 
