@@ -1192,7 +1192,7 @@ def _run_sync_locked(account_id):
         if config_manager.get_immich_settings(account_id)["mode"] == "upload":
             try:
                 uploader = _ImmichUploader(
-                    account_id, config_manager.get_immich_settings(account_id), progress)
+                    account_id, config_manager.get_immich_settings(account_id), progress, target_dir)
             except Exception as e:
                 LOGGER.warning("Immich: upload not possible: %s", e)
                 progress.warnings = progress.warnings or []
@@ -1201,13 +1201,18 @@ def _run_sync_locked(account_id):
             if should_stop(account_id):
                 break
             album_meta = {} if uploader else None
+            # Without a local copy, "already synced" comes from the database.
+            # Re-read per album: earlier albums of this run deleted files.
+            immich_done = (sync_manifest.immich_done(account_id)
+                           if uploader and not uploader.keep_local else None)
             failures = _sync_album(
                 account_id, photos_svc, album_name,
                 target_dir, sync_config, progress,
                 folder_key=folder_key,
                 subfolder=subfolder,
                 client=client,
-                meta=album_meta
+                meta=album_meta,
+                immich_done=immich_done
             )
             if failures:
                 heic_convert_failures.extend(failures)
@@ -1264,7 +1269,7 @@ class _ImmichUploader:
     # Errors that concern the server or key, not a single file
     _FATAL = ("connection", "auth", "permission")
 
-    def __init__(self, account_id, settings, progress):
+    def __init__(self, account_id, settings, progress, target_dir):
         import immich_client
         self.ic = immich_client
         key = config_manager.decrypt_secret(immich_client.SECRET_LABEL, settings["api_key_enc"])
@@ -1274,8 +1279,10 @@ class _ImmichUploader:
         self.albums = settings.get("sync_albums", True)
         self.favorites = settings.get("sync_favorites", True)
         self.locations = settings.get("sync_location", True)
+        self.keep_local = settings.get("keep_local_copy", True)
+        self.target_dir = target_dir
         self.uploaded = self.duplicates = self.failed = 0
-        self.favorited = self.located = 0
+        self.favorited = self.located = self.deleted = 0
         self.broken = None
 
     def album(self, album_name, folder_key, meta=None):
@@ -1287,6 +1294,7 @@ class _ImmichUploader:
             self._extras(meta or {})
             if self.albums and folder_key in ("albums", "shared_library_albums"):
                 self._album_membership(album_name)
+            self._cleanup_local(album_name)
         except self.ic.ImmichError as e:
             if e.kind in self._FATAL:
                 self.broken = str(e)
@@ -1328,7 +1336,8 @@ class _ImmichUploader:
         action, asset_id, _reason = check or ("accept", None, None)
         if action == "reject" and asset_id:
             # Already in Immich (same bytes) — just remember where
-            sync_manifest.immich_mark(self.account_id, record_id, "duplicate", sha1=sha, asset_id=asset_id)
+            sync_manifest.immich_mark(self.account_id, record_id, "duplicate", sha1=sha,
+                                      asset_id=asset_id, icloud_checksum=row["checksum"])
             self.duplicates += 1
             return
         live_id = None
@@ -1352,7 +1361,7 @@ class _ImmichUploader:
             self.uploaded += 1
         sync_manifest.immich_mark(self.account_id, record_id,
                                   "duplicate" if status == "duplicate" else "uploaded",
-                                  sha1=sha, asset_id=asset_id)
+                                  sha1=sha, asset_id=asset_id, icloud_checksum=row["checksum"])
 
     def _extras(self, meta):
         """Favorite and location from iCloud, each applied once per photo.
@@ -1385,6 +1394,50 @@ class _ImmichUploader:
                     self.located += 1
                 checked.append(r)
             sync_manifest.immich_mark_flag(self.account_id, checked, "location_synced")
+
+    def _cleanup_local(self, album_name):
+        """Delete local files whose current version Immich has confirmed.
+
+        Only after the asset id is committed to the database, only both
+        halves of a Live Photo together, and only inside the target folder.
+        Every copy goes (hardlinks in other album folders too); the next
+        sync knows from the database that nothing needs downloading.
+        """
+        if self.keep_local:
+            return
+        candidates = sync_manifest.immich_cleanup_candidates(self.account_id, album_name)
+        root = os.path.realpath(self.target_dir)
+        suffix = sync_manifest.LIVE_SUFFIX
+        dirs = set()
+        for record_id, paths in candidates.items():
+            base = record_id[:-len(suffix)] if record_id.endswith(suffix) else record_id
+            partner = base if record_id != base else base + suffix
+            if partner not in candidates and sync_manifest.has_record(self.account_id, partner):
+                continue  # the other half of the Live Photo is not in Immich yet
+            removed = False
+            for path in paths:
+                real = os.path.realpath(path)
+                if not real.startswith(root + os.sep):
+                    LOGGER.warning("Immich: not deleting %s — outside the target folder", path)
+                    continue
+                try:
+                    os.remove(real)
+                    removed = True
+                    dirs.add(os.path.dirname(real))
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    LOGGER.warning("Immich: could not delete local copy %s: %s", path, e)
+            if removed:
+                self.deleted += 1
+        # Drop folders the deletion emptied, up to (not including) the target
+        for d in sorted(dirs, key=len, reverse=True):
+            while d != root and d.startswith(root + os.sep):
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    break
+                d = os.path.dirname(d)
 
     def _album_membership(self, album_key):
         """Add the album's photos to the Immich album of the same name.
@@ -1420,15 +1473,16 @@ class _ImmichUploader:
         state.update({"last_upload_at": int(time.time()), "uploaded": self.uploaded,
                       "duplicates": self.duplicates, "failed": self.failed,
                       "favorited": self.favorited, "located": self.located,
+                      "deleted_local": self.deleted,
                       "upload_error": self.broken or ""})
         try:
             config_manager.save_immich_state(self.account_id, state)
         except OSError:
             LOGGER.exception("Could not save Immich state")
         LOGGER.info("Immich: %d uploaded, %d already there, %d failed, "
-                    "%d marked favorite, %d location(s) added",
+                    "%d marked favorite, %d location(s) added, %d local cop(ies) deleted",
                     self.uploaded, self.duplicates, self.failed,
-                    self.favorited, self.located)
+                    self.favorited, self.located, self.deleted)
         if self.broken or self.failed:
             self.progress.warnings = self.progress.warnings or []
             if self.broken:
@@ -1469,12 +1523,18 @@ def _trigger_immich_scan(account_id, progress):
         LOGGER.exception("Could not save Immich state")
 
 
-def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, progress, folder_key, subfolder, client=None, meta=None):
+def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, progress, folder_key, subfolder, client=None, meta=None, immich_done=None):
     """Sync a single album.
 
     meta: if a dict, filled with {record_id: (is_favorite, location)} of
     every photo seen, for the Immich upload.
+    immich_done: {record_id: iCloud checksum} of photos already in Immich
+    when the local copy is deleted after upload — they need no download.
     """
+
+    def _in_immich(record_id, checksum):
+        return (immich_done is not None and bool(checksum)
+                and immich_done.get(record_id) == checksum)
     heic_convert_failures = []
     progress.current_album = album_name
     progress.save()
@@ -1580,6 +1640,13 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                     if _apply_photo_date(vpath, vid.created, mtime):
                         progress.files_changed += 1
                     return  # already synced
+            if _in_immich(vid.manifest_id, vid.checksum):
+                if not ours:
+                    sync_manifest.mark_synced(account_id, vid.manifest_id, album_name,
+                                              os.path.basename(vpath), vpath,
+                                              checksum=vid.checksum, size=vid.size,
+                                              created=vid.created)
+                return
             with synced_lock:
                 # Never clobber a file we don't own (a reservation made by
                 # the still's conflict resolution counts as ours).
@@ -1641,6 +1708,11 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                         progress.save_throttled()
                         _queue_live(photo, existing_path)
                         continue
+                    elif _in_immich(photo.id, photo.checksum):
+                        # Local copy deleted after the upload — nothing to do
+                        progress.save_throttled()
+                        _queue_live(photo, existing_path)
+                        continue
                     elif _name_taken(existing_path, dir_cache):
                         # A case variant took the slot (e.g. Synology Drive
                         # renamed our copy to *_Conflict). Re-resolve the
@@ -1691,6 +1763,16 @@ def _sync_album(account_id, photos_svc, album_name, target_dir, sync_config, pro
                     dest_dir = os.path.join(dest_dir, fmt_folder)
 
                 dest_path = os.path.join(dest_dir, filename)
+
+                if _in_immich(photo.id, photo.checksum):
+                    # In Immich through another album and deleted locally:
+                    # a manifest row is all this album needs to get the
+                    # photo into its Immich album — no download
+                    sync_manifest.mark_synced(
+                        account_id, photo.manifest_id, album_name, filename, dest_path,
+                        checksum=photo.checksum, size=photo.size, created=photo.created)
+                    _queue_live(photo, dest_path)
+                    continue
 
                 extra_exts = ((".jpg",) if converts else ()) +                     ((".MOV",) if live_enabled and photo.is_live else ())
                 with synced_lock:

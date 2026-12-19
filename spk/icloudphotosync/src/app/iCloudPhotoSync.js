@@ -2961,9 +2961,13 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
 
     // Upload mode always stores and uploads the original file, so the
     // format options of the folder target have no effect then.
-    setImmichMode: function (mode) {
+    setImmichMode: function (mode, keepLocal) {
         if (this.part !== "folder") return;
         this._immichUpload = mode === "upload";
+        var txt = SYNO.SDS.iCloudPhotoSync._T(keepLocal === false
+            ? "settings:banner_immich_upload_nocopy" : "settings:banner_immich_upload");
+        if (this.immichBanner.el) this.immichBanner.el.update(txt);
+        else this.immichBanner.autoEl.html = txt;  // not rendered yet
         this.immichBanner.setVisible(this._immichUpload);
         this._lockFormatFields();
         this.doLayout();
@@ -3065,7 +3069,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
         if (this.part === "folder") {
             this.setImmichMode("off");
             this.appWin.apiRequest("immich", { action: "get", account_id: accountId }, function (success, data) {
-                if (seq === self._loadSeq && success && data) self.setImmichMode(data.mode);
+                if (seq === self._loadSeq && success && data) self.setImmichMode(data.mode, data.keep_local_copy !== false);
             });
         }
 
@@ -3643,6 +3647,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                       boxLabel: T("immich:checkbox_favorites"), hidden: true, checked: true },
                     { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "immich_sync_location",
                       boxLabel: T("immich:checkbox_location"), hidden: true, checked: true },
+                    { xtype: "syno_checkbox", fieldLabel: " ", labelSeparator: "", name: "immich_keep_local",
+                      boxLabel: T("immich:checkbox_keep_local"), hidden: true, checked: true,
+                      listeners: { check: function (cb, checked) { if (!checked) self._confirmNoLocalCopy(cb); } } },
                     { xtype: "displayfield", hideLabel: true, name: "immich_last_scan", value: "" },
                     this.failedBox
                 ]}
@@ -3697,6 +3704,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
         f("immich_sync_albums").setValue(data.sync_albums !== false);
         f("immich_sync_favorites").setValue(data.sync_favorites !== false);
         f("immich_sync_location").setValue(data.sync_location !== false);
+        this._applying = true;
+        f("immich_keep_local").setValue(data.keep_local_copy !== false);
+        this._applying = false;
         this._modeUi(data.mode || "off");
         // Show the saved library until a connection test lists them all
         this.libraryStore.loadData(data.library_id ? [[data.library_id, data.library_name || data.library_id]] : []);
@@ -3709,7 +3719,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
         this.scanHelp.setVisible(mode === "scan");
         this.uploadHelp.setVisible(mode === "upload");
         var self = this;
-        ["immich_sync_albums", "immich_sync_favorites", "immich_sync_location"].forEach(function (n) {
+        ["immich_sync_albums", "immich_sync_favorites", "immich_sync_location", "immich_keep_local"].forEach(function (n) {
             self._field(n).setVisible(mode === "upload");
         });
         this.failedBox.setVisible(mode === "upload");
@@ -3725,6 +3735,9 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                 state.uploaded || 0, state.duplicates || 0, state.failed || 0]);
             if (state.favorited || state.located) {
                 html += "<br>" + T("immich:last_extras", [state.favorited || 0, state.located || 0]);
+            }
+            if (state.deleted_local) {
+                html += "<br>" + T("immich:last_deleted", [state.deleted_local]);
             }
             if (state.upload_error) {
                 html += '<br><span style="color:#c00;">' + enc(state.upload_error) + '</span>';
@@ -3756,7 +3769,8 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
             library_name: rec ? rec.get("label") : "",
             sync_albums: f("immich_sync_albums").getValue(),
             sync_favorites: f("immich_sync_favorites").getValue(),
-            sync_location: f("immich_sync_location").getValue()
+            sync_location: f("immich_sync_location").getValue(),
+            keep_local_copy: f("immich_keep_local").getValue()
         };
     },
 
@@ -3789,6 +3803,23 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
                 combo.setValue(current);
             }
         }, 60000);
+    },
+
+    // Deleting local files is the one irreversible step of the upload
+    // mode, so switching the copy off has to be confirmed.
+    _confirmNoLocalCopy: function (cb) {
+        if (this._applying) return;
+        var T = SYNO.SDS.iCloudPhotoSync._T;
+        SYNO.SDS.iCloudPhotoSync._showDialog({
+            title: T("immich:confirm_no_copy_title"),
+            msg: T("immich:confirm_no_copy"),
+            level: "question", width: 520, height: 260,
+            buttons: [
+                { text: T("common:cancel"), choice: "cancel" },
+                { text: T("immich:btn_delete_local"), primary: true, choice: "ok" }
+            ],
+            onClick: function (choice) { if (choice !== "ok") cb.setValue(true); }
+        });
     },
 
     showFailed: function () {
@@ -3836,7 +3867,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.ImmichSettings", {
             self._apply(data);
             Ext.ComponentMgr.all.each(function (c) {
                 if (c instanceof SYNO.SDS.iCloudPhotoSync.SyncSettings && c.currentAccountId === self.accountId) {
-                    c.setImmichMode(data.mode);
+                    c.setImmichMode(data.mode, data.keep_local_copy !== false);
                 }
             });
             SYNO.SDS.iCloudPhotoSync._showMsg(T("immich:tab"), T("immich:msg_saved"), "info");

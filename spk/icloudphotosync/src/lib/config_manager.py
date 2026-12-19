@@ -459,7 +459,9 @@ def get_immich_settings(account_id):
     settings = {"mode": "off", "url": "", "api_key_enc": "",
                 "library_id": "", "library_name": "",
                 # upload mode: what to carry over besides the file
-                "sync_albums": True, "sync_favorites": True, "sync_location": True}
+                "sync_albums": True, "sync_favorites": True, "sync_location": True,
+                # off: delete the file in the target folder once Immich has it
+                "keep_local_copy": True}
     try:
         with open(os.path.join(get_account_dir(account_id), "immich.json"), "r") as f:
             saved = json.load(f)
