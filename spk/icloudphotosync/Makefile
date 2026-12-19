@@ -1,5 +1,5 @@
 SPK_NAME = icloudphotosync
-SPK_VERS = 2.0.0
+SPK_VERS = 2.0.1
 SPK_REV  = 1
 SPK_ICON = src/PACKAGE_ICON.PNG
 

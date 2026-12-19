@@ -93,10 +93,16 @@ def _validate_path(params):
         writable = _writable(resolved)
     mp, fstype, opts = _get_mount_info(resolved)
 
+    import re
+    share = re.match(r"^/volume\d+/([^/]+)", resolved or "")
     result = {
         "writable": writable,
         "mountpoint": mp,
         "fstype": fstype,
+        # The UI grants the package user access to this share with the
+        # admin's own DSM session (SYNO.Core.Share.Permission) — the package
+        # itself cannot, as its scripts do not run as root
+        "share": share.group(1) if share else "",
     }
 
     if not writable and fstype:

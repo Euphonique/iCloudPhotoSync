@@ -99,6 +99,71 @@ SYNO.SDS.iCloudPhotoSync._showMsg = function (title, msg, level) {
     });
 };
 
+// --- Write access to the target folder ---
+// The package user needs read/write on the share. Its own scripts cannot
+// grant that (they do not run as root, so `sudo synoshare` fails on fresh
+// installs), but the DSM admin using this app can: the same API call
+// Control Panel › Shared Folder › Permissions makes.
+
+SYNO.SDS.iCloudPhotoSync.grantShare = function (share, cb) {
+    Ext.Ajax.request({
+        url: "/webapi/entry.cgi",
+        method: "POST",
+        headers: { "X-SYNO-TOKEN": SYNO.SDS.iCloudPhotoSync.synoToken() },
+        params: {
+            api: "SYNO.Core.Share.Permission", version: 1, method: "set",
+            name: Ext.encode(share),
+            user_group_type: Ext.encode("system"),
+            permissions: Ext.encode([{ name: "iCloudPhotoSync", is_readonly: false, is_writable: true,
+                                       is_deny: false, is_custom: false }])
+        },
+        success: function (r) {
+            var ok = false;
+            try { ok = !!Ext.decode(r.responseText).success; } catch (e) {}
+            cb(ok);
+        },
+        failure: function () { cb(false); }
+    });
+};
+
+SYNO.SDS.iCloudPhotoSync.showNotWritable = function (path, data) {
+    var T = SYNO.SDS.iCloudPhotoSync._T, enc = Ext.util.Format.htmlEncode;
+    SYNO.SDS.iCloudPhotoSync._showDialog({
+        title: T("settings:path_not_writable_title"),
+        msg: data && data.no_acl_fs
+            ? T("settings:path_not_writable_no_acl", [enc(path), enc(data.fstype || "?")])
+            : T("settings:path_not_writable_acl", [enc(path)]),
+        level: "error", width: 560, height: 320
+    });
+};
+
+// Check a target folder; if the package user cannot write there, grant it
+// access to the share and check again. Explains the manual way only if
+// that fails too (not an admin, or a drive without permissions like exFAT).
+SYNO.SDS.iCloudPhotoSync.ensureWritable = function (appWin, path, dsmUser, cb) {
+    cb = cb || function () {};
+    if (!path) return cb(false);
+    var check = function (next) {
+        appWin.apiRequest("config", { action: "validate_path", path: path, dsm_user: dsmUser || "" },
+            function (ok, data) { next(ok && data ? data : null); });
+    };
+    check(function (data) {
+        if (!data) return cb(false);
+        if (data.writable) return cb(true);
+        if (!data.share || data.no_acl_fs) {
+            SYNO.SDS.iCloudPhotoSync.showNotWritable(path, data);
+            return cb(false);
+        }
+        SYNO.SDS.iCloudPhotoSync.grantShare(data.share, function () {
+            check(function (again) {
+                if (again && again.writable) return cb(true);
+                SYNO.SDS.iCloudPhotoSync.showNotWritable(path, again || data);
+                cb(false);
+            });
+        });
+    });
+};
+
 // DSM does not authenticate /webman/3rdparty/ CGIs on its own; api.cgi checks
 // the session via authenticate.cgi, which needs the SynoToken when CSRF
 // protection is enabled (#77). Ajax requests carry it as X-SYNO-TOKEN header,
@@ -3024,36 +3089,7 @@ Ext.define("SYNO.SDS.iCloudPhotoSync.SyncSettings", {
     },
 
     _validateTargetPath: function (path) {
-        if (!path) return;
-        var self = this;
-        this.appWin.apiRequest("config", {
-            action: "validate_path",
-            path: path,
-            dsm_user: this._getDsmUser()
-        }, function (success, data) {
-            if (!success || !data) return;
-            if (data.writable) return;
-
-            var title = SYNO.SDS.iCloudPhotoSync._T("settings:path_not_writable_title");
-            var msg;
-            if (data.no_acl_fs) {
-                msg = SYNO.SDS.iCloudPhotoSync._T("settings:path_not_writable_no_acl", [
-                    Ext.util.Format.htmlEncode(path),
-                    Ext.util.Format.htmlEncode(data.fstype || "?")
-                ]);
-            } else {
-                msg = SYNO.SDS.iCloudPhotoSync._T("settings:path_not_writable_acl", [
-                    Ext.util.Format.htmlEncode(path)
-                ]);
-            }
-            SYNO.SDS.iCloudPhotoSync._showDialog({
-                title: title,
-                msg: msg,
-                level: "error",
-                width: 560,
-                height: 320
-            });
-        });
+        SYNO.SDS.iCloudPhotoSync.ensureWritable(this.appWin, path, this._getDsmUser());
     },
 
     _field: function (name) {
