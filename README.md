@@ -3,7 +3,9 @@
 ## iCloud Sync is the successor of iCloud Photo Sync. Everything from iCloud Photo Sync 2.0 is included, and iCloud Drive support!
 [https://github.com/Euphonique/iCloudSync](https://github.com/Euphonique/iCloudSync)
 
-
+Maybe you ask yourself: Why a new app? This wasn't an easy decision for me. However, the old name wouldn't really fit anymore, and so much code has been rewritten and improved, and the UI has been updated as well.
+If you don't need iCloud Drive, you can turn it off.
+Maintaining two apps would also be more difficult, especially since many features would be duplicated and you would have had to sign in with Apple in both apps.
 
 
 # Synology iCloud Photo Sync (Deprecated)
