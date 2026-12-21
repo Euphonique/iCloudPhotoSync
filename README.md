@@ -1,4 +1,12 @@
-# Synology iCloud Photo Sync
+# A little christmas present for all of you!🎄🎁♥️
+
+## iCloud Sync is the successor of iCloud Photo Sync. Everything from iCloud Photo Sync 2.0 is included, and iCloud Drive support!
+[https://github.com/Euphonique/iCloudSync](https://github.com/Euphonique/iCloudSync)
+
+
+
+
+# Synology iCloud Photo Sync (Deprecated)
 A native Synology DSM 7.2 package that automatically mirrors your iCloud photo library to your NAS — so your memories live on storage you own, not just on Apple's servers.
 Runs as a proper DSM app with its own tile, settings UI, scheduler daemon, and DSM notifications. No Docker, no cron hacks, no SSH fiddling.
 
