@@ -1,5 +1,3 @@
-# A little christmas present for all of you!🎄🎁♥️
-
 ## iCloud Sync is the successor of iCloud Photo Sync. Everything from iCloud Photo Sync 2.0 is included, and iCloud Drive support!
 [https://github.com/Euphonique/iCloudSync](https://github.com/Euphonique/iCloudSync)
 
